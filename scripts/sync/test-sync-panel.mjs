@@ -564,10 +564,19 @@ assert.deepEqual([...leaf.containerEl.querySelectorAll('.simple-one-sync-transfe
 assert.match(leaf.containerEl.textContent,/云端 1 个文件，本地 1 个文件/);
 [...leaf.containerEl.querySelectorAll('button')].find(button=>button.textContent === '保留云端').click();
 assert.equal(await choice,'remote');
+const conflictedPlan = { ...plan, conflicts: Array.from({ length: 3500 }, (_, id) => ({ id: `note-${id}` })) };
+for (const [index, expected] of ['follow-local', 'follow-remote', 'custom', null].entries()) {
+  const pending = view.chooseStrategy(conflictedPlan);
+  const buttons = [...leaf.containerEl.querySelectorAll('.simple-one-sync-transfer__strategy-actions button')];
+  assert.deepEqual(buttons.map(button => button.textContent), ['跟随本地', '跟随云端', '自定义', '暂不处理']);
+  assert.equal(leaf.containerEl.querySelector('.simple-one-sync-version-choice'), null, 'strategy selection does not render the version list');
+  buttons[index].click();
+  assert.equal(await pending, expected);
+}
 const confirmation=view.confirmLightweightPlan(plan);
 assert.match(leaf.containerEl.textContent,/待删除本机文件（1）/);
 assert.equal(leaf.containerEl.querySelectorAll('.simple-one-sync-plan-confirmation > p').length, 0, 'the four directional groups replace duplicate summary paragraphs');
-[...leaf.containerEl.querySelectorAll('button')].find(button=>button.textContent==='返回选择').click();
+[...leaf.containerEl.querySelectorAll('button')].find(button=>button.textContent==='取消').click();
 assert.equal(await confirmation,false);
 const groupedConfirmation = view.confirmLightweightPlan({ remote: { files: { 'notes/deep/upload.md': {} } }, local: {},
   uploads: ['notes/deep/upload.md'], downloads: ['notes/deep/download.md'],
@@ -581,7 +590,7 @@ await switchLayout(leaf.containerEl.querySelector('.simple-one-sync-plan-confirm
 assert(directions.every(group => group.querySelector('.simple-one-sync-file-list')), 'one plan toggle changes all four directions');
 await switchLayout(leaf.containerEl.querySelector('.simple-one-sync-plan-confirmation'));
 assert(directions.every(group => group.querySelector('.simple-one-sync-file-tree')));
-[...leaf.containerEl.querySelectorAll('button')].find(button => button.textContent === '返回选择').click();
+[...leaf.containerEl.querySelectorAll('button')].find(button => button.textContent === '取消').click();
 assert.equal(await groupedConfirmation, false);
 const cancelled=view.chooseStrategy(plan);await view.onClose();assert.equal(await cancelled,null);
 view.closed=false;

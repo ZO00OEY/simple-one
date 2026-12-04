@@ -1688,7 +1688,7 @@ try {
       stages.push('review');
       return scenario === 'cancel-conflict' ? null : Object.fromEntries(live.files.map(file => [file.path, { choice: 'remote' }]));
     }, {
-      strategy: async () => assert.fail('an established baseline must not ask for initial strategy'),
+      strategy: async () => { assert(scenario.includes('conflict')); stages.push('strategy'); return 'custom'; },
       confirm: async () => assert.fail('ordinary edits and explicit conflict choices need no extra confirmation'),
       transfer: async () => assert.fail('daily API sync must not reopen transfer setup')
     });
@@ -1702,7 +1702,7 @@ try {
       assert.deepEqual(stages, ['execute', 'execute']);
     } else {
       assert.equal(await mobileFlowWait.call(await modal()), scenario !== 'cancel-conflict');
-      assert.deepEqual(stages, scenario === 'ordinary' ? ['execute'] : scenario === 'conflict' ? ['review', 'execute'] : ['review']);
+      assert.deepEqual(stages, scenario === 'ordinary' ? ['execute'] : scenario === 'conflict' ? ['strategy', 'review', 'execute'] : ['strategy', 'review']);
       if (scenario === 'cancel-conflict') assert.equal(f.engine.state.baseCommitSha, baseline);
     }
   }
@@ -1785,7 +1785,7 @@ try {
     const review = new MobileSyncModal({}, f.engine, plan, async live => {
       stages.push('review');
       return scenario === 'cancel' ? null : Object.fromEntries(live.files.map(file => [file.path, { choice: 'delete' }]));
-    }, { strategy: async () => assert.fail('delete/modify has a baseline'),
+    }, { strategy: async () => 'custom',
       confirm: async () => assert.fail('the explicit delete choice is the confirmation'),
       ready: async () => {
         stages.push('ready');
@@ -1804,6 +1804,49 @@ try {
         assert.equal(f.local.has('note.md'), deletedAt === 'remote');
         assert.equal(!!f.remote()['note.md'], deletedAt === 'local');
       } else { assert(!f.local.has('note.md')); assert(!f.remote()['note.md']); }
+    }
+  }
+  for (const side of ['local', 'remote']) for (const confirmed of [false, true]) {
+    const base = { 'note.md': 'base', 'remove.md': 'base' };
+    const f = await fixture(base, base);
+    await align(f);
+    await f.adapter.write('note.md', 'local edit'); f.engine.event('modify', 'note.md');
+    f.cloudEdit('note.md', 'cloud edit');
+    await f.adapter.write('local-only.md', 'new local file'); f.engine.event('create', 'local-only.md');
+    f.cloudEdit('cloud-only.md', 'new cloud file');
+    if (side === 'local') {
+      await f.adapter.remove('remove.md'); f.engine.event('delete', 'remove.md');
+      f.cloudEdit('remove.md', 'cloud edit');
+    } else {
+      f.cloudDelete('remove.md');
+      await f.adapter.write('remove.md', 'local edit'); f.engine.event('modify', 'remove.md');
+    }
+    const plan = await f.engine.preview();
+    assert.equal(plan.conflicts.length, 2);
+    let confirmations = 0;
+    const review = new MobileSyncModal({}, f.engine, plan, async () => assert.fail('bulk selection must skip the file list'), {
+      strategy: async () => `follow-${side}`,
+      confirm: async next => {
+        confirmations++;
+        assert.equal(next.conflicts.length, 0);
+        assert.deepEqual(side === 'local' ? next.remoteDeletes : next.localDeletes, ['remove.md']);
+        assert(next.uploads.includes('local-only.md'));
+        assert(next.downloads.includes('cloud-only.md'));
+        assert(!f.calls.some(call => ['POST', 'PATCH'].includes(call.method)), 'bulk selection only prepares a plan');
+        return confirmed;
+      },
+      transfer: async () => assert.fail('this plan needs no download task')
+    });
+    assert.equal(await review.wait(), confirmed);
+    assert.equal(confirmations, 1);
+    if (confirmed) {
+      const content = side === 'local' ? 'local edit' : 'cloud edit';
+      assert.equal(f.local.get('note.md').bytes.toString(), content);
+      assert.equal(f.remote()['note.md'].sha, hash(Buffer.from(content)));
+      assert(!f.local.has('remove.md') && !f.remote()['remove.md']);
+    } else {
+      assert(!f.calls.some(call => ['POST', 'PATCH'].includes(call.method)));
+      assert.notEqual(f.local.has('remove.md'), !!f.remote()['remove.md']);
     }
   }
   // Without a baseline, automatic sync cannot infer deletion from an absent copy.

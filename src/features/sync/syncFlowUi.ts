@@ -17,6 +17,17 @@ function button(root: HTMLElement, text: string, action: () => void, primary = f
 }
 
 export function renderStrategy(root: HTMLElement, plan: MobilePlan, resolve: (choice: SyncStrategy | null) => void): void {
+  if (plan.conflicts.length) {
+    const content = page(root, "选择文件版本处理方式");
+    content.createEl("p", { text: `有 ${plan.conflicts.length.toLocaleString()} 项差异需要确认。跟随一端会批量采用该端的版本，包含该端的删除。没有冲突的改动照常同步。` });
+    const actions = content.createDiv({ cls: "simple-one-sync-transfer__strategy-actions", attr: { role: "group", "aria-label": "文件版本处理方式" } });
+    button(actions, "跟随本地", () => resolve("follow-local"));
+    button(actions, "跟随云端", () => resolve("follow-remote"));
+    button(actions, "自定义", () => resolve("custom"));
+    const footer = content.createDiv({ cls: "simple-one-sync-transfer__strategy-actions" });
+    button(footer, "暂不处理", () => resolve(null));
+    return;
+  }
   const content = page(root, "先选择两端内容的处理方式");
   content.createEl("p", { text: `同步范围：云端 ${Object.keys(plan.remote.files).length.toLocaleString()} 个文件，本地 ${Object.keys(plan.local).length.toLocaleString()} 个文件。` });
   const local = new Set(plan.uploads), remote = new Set(plan.downloads);
@@ -53,7 +64,7 @@ export function renderPlanConfirmation(root: HTMLElement, plan: MobilePlan, reso
       : (title === "待上传" ? plan.remote.files[path] : plan.local[path]) ? "M" : "+", layout);
   }
   const actions = content.createDiv({ cls: "simple-one-sync-transfer__buttons" });
-  button(actions, "返回选择", () => resolve(false));
+  button(actions, "取消", () => resolve(false));
   button(actions, plan.localDeletes.length || plan.remoteDeletes.length ? "确认同步及上述删除" : "确认同步", () => resolve(true), true);
 }
 

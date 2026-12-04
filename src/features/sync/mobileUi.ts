@@ -49,23 +49,19 @@ export class MobileSyncModal {
     private flow?: MobileSyncFlow) {}
 
   async wait(): Promise<boolean> {
-    // Only a first alignment with real differences needs a user-selected policy.
     const firstAlignment = !this.engine.state.baseCommitSha && !this.engine.needsLocalRecheck;
     const hasDifferences = this.plan.conflicts.length || this.plan.uploads.length || this.plan.downloads.length
       || this.plan.localDeletes.length || this.plan.remoteDeletes.length;
     let requiresConfirmation = false;
-    if (this.flow && firstAlignment && hasDifferences) {
+    if (this.flow && (this.plan.conflicts.length || (firstAlignment && hasDifferences))) {
       const strategy = await this.flow.strategy(this.plan);
       if (!strategy) return false;
-      requiresConfirmation = strategy === "local" || strategy === "remote";
+      requiresConfirmation = strategy === "local" || strategy === "remote" || strategy === "follow-local" || strategy === "follow-remote";
       if (strategy === "local" || strategy === "remote") this.plan = mirrorPlan(this.plan, strategy);
-      else {
-        const next = await this.engine.recalculate(this.plan, strategyChoices(this.plan, strategy));
-        this.plan = next;
-      }
+      else if (strategy !== "custom") this.plan = await this.engine.recalculate(this.plan, strategyChoices(this.plan, strategy));
     }
     if (this.plan.conflicts.length && !await this.reviewDifferences()) return false;
-    // Explicit version choices finish review; rebuilding one side retains its deletion summary.
+    // Bulk decisions need an explicit check of the resulting transfers and deletions.
     if (this.flow && requiresConfirmation && !await this.flow.confirm(this.plan)) return false;
     await this.flow?.ready?.(this.plan);
     await this.engine.execute(this.plan);

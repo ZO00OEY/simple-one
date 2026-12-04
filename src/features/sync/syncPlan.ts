@@ -1,13 +1,16 @@
 import { sameContent, type Manifest } from "./linkDiff";
 import type { ConflictChoice, MobilePlan } from "./mobileGithub";
 
-export type SyncStrategy = "merge" | "merge-remote" | "merge-local" | "remote" | "local";
+export type SyncStrategy = "merge" | "merge-remote" | "merge-local" | "remote" | "local"
+  | "follow-local" | "follow-remote" | "custom";
 
-export function strategyChoices(plan: MobilePlan, strategy: SyncStrategy): Record<string, ConflictChoice> {
+export function strategyChoices(plan: MobilePlan, strategy: Exclude<SyncStrategy, "custom">): Record<string, ConflictChoice> {
   const choices = { ...plan.pendingChoices };
   if (strategy === "local" || strategy === "remote") return choices;
   for (const conflict of plan.conflicts) {
-    if (conflict.kind === "duplicate") choices[conflict.id] = { choice: "both" };
+    if (strategy === "follow-local" || strategy === "follow-remote") {
+      choices[conflict.id] = { choice: strategy === "follow-local" ? "local" : "remote" };
+    } else if (conflict.kind === "duplicate") choices[conflict.id] = { choice: "both" };
     else if (conflict.kind === "unpaired" || conflict.kind === "delete") {
       choices[conflict.id] = { choice: conflict.local ? "local" : "remote" };
     }

@@ -1,3 +1,9 @@
+# Simple One 1.0.43
+
+轻量同步遇到文件版本冲突时，先选择「跟随本地」「跟随云端」或「自定义」。批量选择后可核对上传、下载和删除计划，自定义可逐个选择版本。
+
+Lightweight sync offers three options when file versions conflict: follow local, follow cloud, or choose versions individually. Review uploads, downloads, and deletions before applying a bulk choice.
+
 # Simple One 1.0.42
 
 ## 简体中文
