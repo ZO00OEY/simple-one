@@ -29,6 +29,7 @@ import { registerAttachmentAutomation } from "./features/attachmentAutomation";
 import { registerAttachmentReferenceJump } from "./features/attachmentReferenceJump";
 import { registerImageZoom } from "./features/imageZoom";
 import { observeQuotedTables, refreshQuotedTables } from "./features/quotedTables";
+import { emphasisPreviewExtension, refreshEmphasisPreview } from "./features/emphasisPreview";
 import { registerMermaidEnhancer } from "./features/mermaidEnhancer";
 import { registerLinkFilter } from "./features/linkFilter";
 import { registerNewNoteDefaults } from "./features/newNoteDefaults";
@@ -67,7 +68,10 @@ import {
   type DayScheduleStatus,
 } from "./types";
 
-type LoadedSettings = Partial<SimplePluginSettings> & { templateRules?: OldTemplateRule[] };
+type LoadedSettings = Partial<SimplePluginSettings> & {
+  templateRules?: OldTemplateRule[];
+  enableBoldPreviewFix?: boolean;
+};
 
 type OldTemplateRule = {
   id?: string;
@@ -238,6 +242,7 @@ export default class SimplePlugin extends Plugin {
     this.registerEditorExtension(
       colorPreviewExtension(() => this.settings.enableColorPreview)
     );
+    this.registerEditorExtension(emphasisPreviewExtension(() => this.settings.enableEmphasisPreviewFix));
     this.registerEditorExtension(
       htmlPreviewExtension(
         () => this.settings.enableHtmlPreview,
@@ -332,7 +337,10 @@ export default class SimplePlugin extends Plugin {
     const dailyNotes = await this.readVaultConfig("daily-notes.json");
     const templates = await this.readVaultConfig("templates.json");
     this.templateFolder = vaultRelativePath(templates?.folder);
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+    const { enableBoldPreviewFix, ...storedSettings } = data ?? {};
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, storedSettings);
+    this.settings.enableEmphasisPreviewFix =
+      storedSettings.enableEmphasisPreviewFix ?? enableBoldPreviewFix ?? DEFAULT_SETTINGS.enableEmphasisPreviewFix;
     const legacyInlineCode = data?.desktopTypography as { inlineCodeFontEnabled?: boolean } | undefined;
     this.settings.themeInlineCodeFollowsBody = typeof data?.themeInlineCodeFollowsBody === "boolean"
       ? data.themeInlineCodeFollowsBody : legacyInlineCode?.inlineCodeFontEnabled ?? true;
@@ -487,6 +495,16 @@ export default class SimplePlugin extends Plugin {
   refreshQuotedTables(): void {
     for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
       refreshQuotedTables(leaf.view.containerEl, this.settings.enableQuotedTables);
+    }
+  }
+
+  refreshEmphasisPreviews(): void {
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      if (!(leaf.view instanceof MarkdownView)) continue;
+      const editorView = (leaf.view.editor as Editor & {
+        cm?: { dispatch: (spec: unknown) => void };
+      }).cm;
+      editorView?.dispatch({ effects: refreshEmphasisPreview.of() });
     }
   }
 

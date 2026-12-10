@@ -898,6 +898,9 @@ export class SimpleSettingTab extends PluginSettingTab {
     this.renderPlatformDisplayGroup(container, true);
     const group = settingsFieldset(container, "渲染预览");
     const options = [
+      { key: "enableEmphasisPreviewFix", name: "优化强调格式即时渲染",
+        desc: "修正实时预览中标点或中日韩文字紧贴结束标记时的粗体、斜体和粗斜体范围，保留笔记原文。",
+        refresh: () => this.plugin.refreshEmphasisPreviews() },
       { key: "enableQuotedTables", name: "引用块内支持显示表格",
         desc: "在阅读模式和实时预览的引用块、Callout 中，补渲染被当作普通文字的 Markdown 表格，不修改笔记原文。",
         refresh: () => this.plugin.refreshQuotedTables() },

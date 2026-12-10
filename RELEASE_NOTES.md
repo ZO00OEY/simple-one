@@ -1,3 +1,15 @@
+# Simple One 1.0.44
+
+## 简体中文
+
+- **优化强调格式即时渲染**。修正标点或中日韩文字紧贴结束标记时，粗体、斜体和粗斜体意外延伸到后文的问题。支持星号和下划线写法。
+- 在「显示 → 渲染预览」中默认开启，切换即时生效，笔记的 Markdown 原文保留。
+
+## English
+
+- **Improve emphasis in Live Preview.** Keep bold, italic, and bold italic within their intended range when punctuation or adjacent CJK characters cause a closing marker to be missed. Supports asterisk and underscore markers.
+- Enabled by default under Display → Rendering previews. Changes to the switch apply immediately and preserve the note's Markdown source.
+
 # Simple One 1.0.43
 
 轻量同步遇到文件版本冲突时，先选择「跟随本地」「跟随云端」或「自定义」。批量选择后可核对上传、下载和删除计划，自定义可逐个选择版本。

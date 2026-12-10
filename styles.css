@@ -7853,6 +7853,45 @@ body.simple-format-bold-weight :is(.markdown-rendered, .markdown-preview-view) s
 body.simple-format-bold-weight .markdown-source-view.mod-cm6 .cm-strong {
   font-weight: var(--simple-format-bold-weight);
 }
+body .markdown-source-view.mod-cm6.is-live-preview :is(
+  .simple-emphasis-reset-strong,
+  .simple-emphasis-reset-strong .cm-strong
+) {
+  font-weight: var(--font-normal, 400);
+}
+body .markdown-source-view.mod-cm6.is-live-preview :is(
+  .simple-emphasis-reset-em,
+  .simple-emphasis-reset-em .cm-em
+) {
+  font-style: normal;
+}
+body .markdown-source-view.mod-cm6.is-live-preview :is(
+  .simple-emphasis-reset-color,
+  .simple-emphasis-reset-color :is(.cm-strong, .cm-em)
+) {
+  color: var(--simple-emphasis-preview-color, var(--simple-emphasis-preview-base-color, var(--text-normal)));
+}
+.markdown-source-view.mod-cm6.is-live-preview .simple-emphasis-color-strong {
+  --simple-emphasis-preview-color: var(--simple-format-bold-color, var(--bold-color, var(--text-normal)));
+}
+.markdown-source-view.mod-cm6.is-live-preview .simple-emphasis-color-em {
+  --simple-emphasis-preview-color: var(--simple-format-italic-color, var(--italic-color, var(--text-normal)));
+}
+.markdown-source-view.mod-cm6.is-live-preview .cm-inline-code {
+  --simple-emphasis-preview-base-color: var(--code-normal);
+}
+.markdown-source-view.mod-cm6.is-live-preview .cm-hmd-internal-link {
+  --simple-emphasis-preview-base-color: var(--link-color);
+}
+.markdown-source-view.mod-cm6.is-live-preview :is(.cm-link, .cm-url) {
+  --simple-emphasis-preview-base-color: var(--link-external-color);
+}
+.markdown-source-view.mod-cm6.is-live-preview .cm-highlight {
+  --simple-emphasis-preview-base-color: var(--simple-format-highlight-color, var(--text-highlight-fg, var(--text-normal)));
+}
+.markdown-source-view.mod-cm6.is-live-preview .cm-strikethrough {
+  --simple-emphasis-preview-base-color: var(--simple-format-strikethrough-color, var(--text-normal));
+}
 body.simple-format-italic-color :is(.markdown-rendered, .markdown-preview-view) em,
 body.simple-format-italic-color .markdown-source-view.mod-cm6 .cm-em {
   color: var(--simple-format-italic-color);

@@ -171,6 +171,7 @@ export interface SimplePluginSettings {
   enableInlineCodeCopy: boolean;
   enableHtmlPreview: boolean;
   enableQuotedTables: boolean;
+  enableEmphasisPreviewFix: boolean;
   enableCalloutLiveEditing: boolean;
   enableVaultTagRename: boolean;
   enableTextDisplayReplacement: boolean;
@@ -789,6 +790,7 @@ export const DEFAULT_SETTINGS: SimplePluginSettings = {
   enableInlineCodeCopy: true,
   enableHtmlPreview: true,
   enableQuotedTables: true,
+  enableEmphasisPreviewFix: true,
   enableCalloutLiveEditing: true,
   enableVaultTagRename: true,
   enableTextDisplayReplacement: true,
