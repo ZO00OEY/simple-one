@@ -38,6 +38,17 @@ export default [
     },
   },
   {
+    // The published reader uses browser APIs and runs outside Obsidian.
+    files: ["src/features/share/reader/reader.mjs"],
+    rules: {
+      "no-restricted-globals": "off",
+      "no-empty": ["error", { allowEmptyCatch: true }],
+      "obsidianmd/no-static-styles-assignment": "off",
+      // Fixed SVG markup is allowed here. no-unsanitized/property still checks dynamic HTML.
+      "@microsoft/sdl/no-inner-html": "off",
+    },
+  },
+  {
     // Shared with the standalone browser reader, which has no Obsidian DOM helpers.
     files: ["src/shared/mermaidViewer.ts"],
     rules: { "obsidianmd/prefer-create-el": "off" },

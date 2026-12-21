@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import { webcrypto } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { createHash, webcrypto } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import vm from 'node:vm';
 import esbuild from 'esbuild';
 import { shareRemoteFixture } from './share-remote-fixture.mjs';
@@ -15,6 +22,16 @@ const bundle = await esbuild.build({ entryPoints: ['src/features/share/apiReposi
 const context = vm.createContext({ module: { exports: {} }, require: () => obsidian, crypto: webcrypto, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, atob, btoa, setTimeout, clearTimeout, console }); context.window = context;
 vm.runInContext(bundle.outputFiles[0].text, context);
 const { ApiShareRepository, FallbackShareRepository, canFallbackToApi } = context.module.exports;
+const cliTimeouts = [];
+const sizeCheck = new FallbackShareRepository({ sync: { exec: async (...args) => { cliTimeouts.push(args[4]); return '{}'; } } },
+  { owner: 'test', repo: 'public', branch: 'main' }, 'fixture-token');
+const blobArgs = ['repos/test/public/git/blobs', '--method', 'POST', '--input', '-'];
+await sizeCheck.api(blobArgs, JSON.stringify({ content: 'AA==' }));
+await sizeCheck.api(blobArgs, JSON.stringify({ content: 'A'.repeat(7_270_532) }));
+await sizeCheck.api(['repos/test/public/git/refs/heads/main', '--method', 'PATCH', '--input', '-'], '{}');
+assert.equal(cliTimeouts[0], 120_000, 'small blobs use the standard timeout');
+assert(cliTimeouts[1] >= 480_000, 'the default site template has time to upload on a slow connection');
+assert.equal(cliTimeouts[2], 120_000, 'the branch update keeps its standard timeout');
 // No vault adapter, CLI, main sync engine, or prior baseline is needed.
 const create = () => new ApiShareRepository({}, { owner: 'test', repo: 'public', branch: 'main' }, 'fixture-token');
 let repo = create(); await repo.verify(); await repo.refresh();
@@ -85,6 +102,14 @@ assert.equal(initialized.files.get('index.html').toString(), 'new reader');
 assert(!initialized.files.has('.git'));
 const noAccess = create(); noAccess.api = async () => { throw Error('HTTP 403 denied'); };
 await assert.rejects(() => noAccess.refresh(), /403 denied/);
+const pagesCheck = create();
+pagesCheck.api = async () => { throw Error('gh: Not Found (HTTP 404)'); };
+assert.equal(await pagesCheck.deployment('test-commit'), '尚未启用');
+pagesCheck.api = async ([path]) => {
+  if (path.endsWith('/builds/latest')) throw Error('HTTP 404');
+  return '{}';
+};
+assert.equal(await pagesCheck.deployment('test-commit'), '网站部署中 · 尚无构建状态');
 let cliCalls = 0, fallbacks = 0;
 const failedCli = { sync: { exec: async () => { cliCalls++; throw Error('TLS handshake failed'); } } };
 const fallback = new FallbackShareRepository(failedCli, { owner: 'test', repo: 'public', branch: 'main' }, 'fixture-token', () => { fallbacks++; });
@@ -142,4 +167,52 @@ rejectUpload = true;
 await assert.rejects(() => parallelRepo.push(failedJob), /fixture upload failed/);
 await Promise.allSettled(uploads);
 assert.equal(parallelRemote.head, safeHead, 'failed concurrent uploads leave the published branch untouched');
+
+// Exercise the large-file path with real Git commands against a local remote.
+const { stdout: gitVersion } = await promisify(execFile)('git', ['--version']).catch(() => ({ stdout: '' }));
+if (gitVersion) {
+  const gitBundle = await esbuild.build({ entryPoints: ['src/features/share/gitPublish.ts'], bundle: true, write: false, platform: 'node', format: 'cjs' });
+  const gitContext = vm.createContext({ module: { exports: {} }, require: createRequire(import.meta.url), process });
+  gitContext.window = gitContext;
+  vm.runInContext(gitBundle.outputFiles[0].text, gitContext);
+  const gitFixture = await mkdtemp(join(tmpdir(), 'share-git-test-'));
+  try {
+    const remotePath = join(gitFixture, 'remote');
+    const localRemote = pathToFileURL(remotePath).href;
+    const exec = promisify(execFile);
+    const runGit = async (args, input) => (await new Promise((resolve, reject) => {
+      const process = execFile('git', ['-c', `url.${localRemote}.insteadOf=https://github.com/test/public.git`, ...args],
+        (error, stdout, stderr) => error ? reject(Error(stderr || error.message)) : resolve(stdout));
+      process.stdin?.end(input);
+    })).trim();
+    await exec('git', ['init', '-b', 'main', remotePath]);
+    await runGit(['-C', remotePath, 'config', 'receive.denyCurrentBranch', 'updateInstead']);
+    await runGit(['-C', remotePath, 'config', 'uploadpack.allowFilter', 'true']);
+    await writeFile(join(remotePath, 'README.md'), 'keep me');
+    await writeFile(join(remotePath, 'index.html'), 'old reader');
+    await writeFile(join(remotePath, '.nojekyll'), '');
+    await runGit(['-C', remotePath, 'add', '--', '.']);
+    await runGit(['-C', remotePath, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'Setup']);
+    const readRef = () => runGit(['-C', remotePath, 'rev-parse', 'HEAD']);
+    const largeReader = Buffer.alloc(5_452_899, 'A');
+    const sha = createHash('sha1').update(`blob ${largeReader.length}\0`).update(largeReader).digest('hex');
+    const gitJob = { base: await readRef(), expected: { 'index.html': sha, '.nojekyll': null } };
+    const gitHost = { sync: { exec: (program, args, _auth, _trim, _timeout, _progress, input) => program === 'git'
+      ? runGit(args, input) : JSON.stringify({ login: 'test', id: 42 }) } };
+    const gitProgress = [];
+    const pushed = await gitContext.module.exports.pushShareWithGit(gitHost, { owner: 'test', repo: 'public', branch: 'main' },
+      gitJob, new Map([['index.html', largeReader]]), async pending => {
+        assert.match(pending.commit, /^[a-f0-9]{40}$/);
+        assert.equal(await readRef(), gitJob.base, 'save the job before advancing the remote');
+      }, message => gitProgress.push(message), readRef);
+    assert.match(pushed, /^[a-f0-9]{40}$/);
+    assert.equal(await readRef(), pushed);
+    assert.equal(await runGit(['-C', remotePath, 'rev-parse', 'HEAD:index.html']), sha);
+    assert.equal(await runGit(['-C', remotePath, 'show', 'HEAD:README.md']), 'keep me');
+    assert.equal(await runGit(['-C', remotePath, 'ls-tree', 'HEAD', '--', '.nojekyll']), '');
+    assert(gitProgress.some(message => message.includes('通过 Git 压缩上传')));
+  } finally {
+    await rm(gitFixture, { recursive: true, force: true });
+  }
+}
 console.log('Direct API publishing passed: no CLI/clone/sync baseline or disk cache, metadata-only reads, blob-hash deltas, unchanged no-op, scoped deletion, races and restart recovery.');

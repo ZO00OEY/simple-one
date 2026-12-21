@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { webcrypto } from "node:crypto";
 import esbuild from "esbuild";
 import { JSDOM } from "jsdom";
-import { shareRemoteFixture } from "./share-remote-fixture.mjs";
+import { gitBlobHash, shareRemoteFixture } from "./share-remote-fixture.mjs";
 
 const require = createRequire(import.meta.url);
 const folder = await mkdtemp(join(tmpdir(), "simple-share-test-"));
@@ -16,7 +16,7 @@ const fixture = `export class TFile { constructor(path) { this.path=path; this.n
 export class FileSystemAdapter { constructor(root) { this.root=root; } getBasePath() {return this.root;} }
 export class TFolder {constructor(path){this.path=path;}}
 export const Platform={isMobile:false};
-export const requireApiVersion=()=>true; export const requestUrl=()=>{throw new Error('Unexpected live request in share test');};
+export const requireApiVersion=()=>true; export const requestUrl=async request=>{if (!globalThis.shareReaderRequest) throw new Error('Unexpected live request in share test'); return globalThis.shareReaderRequest(request);};
 export class Component{};export class ItemView{constructor(leaf){this.app=leaf?.app;this.contentEl=leaf?.contentEl;}getState(){return {};}registerDomEvent(target,type,callback){target.addEventListener(type,callback);}register(){}};export class MarkdownView{};export class Menu{};export class Modal{constructor(app){this.app=app;Object.assign(this,globalThis.shareModalElements?.());}open(){this.onOpen?.();}close(){this.onClose?.();}};export class FuzzySuggestModal{};export class Notice{constructor(message){this.messages=[message];globalThis.shareNotices?.push(this);}setMessage(message){this.messages.push(message);return this;}hide(){this.hidden=true;}};export class Setting{constructor(parent){if(globalThis.shareSetting)return globalThis.shareSetting(parent);}};export class WorkspaceLeaf{};export const addIcon=()=>{};export const setIcon=()=>{};export const setTooltip=()=>{};export const parseYaml=source=>({share_id:/^share_id: (.+)$/m.exec(source)?.[1]});`;
 const plugin = { name: "obsidian-fixture", setup(build) { build.onResolve({ filter: /^obsidian$/ }, () => ({ path: "obsidian", namespace: "fixture" })); build.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: fixture, loader: "js" })); } };
 async function bundle(source, name) {
@@ -204,6 +204,17 @@ try {
   const defaultTemplate = '<!doctype html><html><head><title>分享笔记</title><style data-simple-reader-style>body{color:black}</style><style data-simple-appearance></style></head><body><h1 id="note-title"></h1><input id="search"><nav id="note-list"></nav><article id="content"></article><script data-simple-reader>window.reader=true;</script></body></html>';
   templates.validateShareTemplate(defaultTemplate);
   {
+    const mermaid = "globalThis.simpleOneReaderMermaid = {};";
+    const withMermaid = defaultTemplate.replace("</body>", '<script data-simple-reader-mermaid>' + mermaid + '</script></body>');
+    const files = await combined.websiteFiles(withMermaid, withMermaid, "", true);
+    const path = [...files.keys()].find(path => /^reader\/mermaid-[a-f0-9]{40}\.js$/.test(path));
+    assert(path, "the default site publishes Mermaid as a separately managed asset");
+    assert.equal(files.get(path), mermaid);
+    assert(files.get("index.html").includes('data-src="' + path + '"'));
+    assert(!files.get("index.html").includes(mermaid));
+    assert.equal((await combined.websiteFiles(withMermaid, withMermaid)).get("index.html"), withMermaid, "custom standalone templates keep their embedded scripts");
+  }
+  {
     const calls = [];
     const prefix = '.obsidian/plugins/simple-one/';
     const selection = prefix + templates.TEMPLATE_SELECTION_FILE;
@@ -228,6 +239,7 @@ try {
     assert.equal(feature.templateFile, 'custom-test.html', 'saved selection remains visible');
     assert.equal(feature.templateFiles['custom-test.html'], 'custom-test.html');
     assert.deepEqual(calls, [selection], 'startup reads only lightweight template metadata');
+    adapter.exists = async path => [selection, prefix + 'custom-test.html'].includes(path);
     adapter.read = async path => {
       calls.push(path);
       return path === selection ? '{"file":"custom-test.html"}' : defaultTemplate;
@@ -240,26 +252,43 @@ try {
   {
     const prefix = '.obsidian/plugins/simple-one/';
     const installed = new Map(['main.js', 'manifest.json', 'styles.css'].map(name => [prefix + name, 'installed']));
-    const adapter = { exists: async path => installed.has(path), read: async path => installed.get(path), write: async (path, value) => { installed.set(path, value); } };
+    const adapter = { exists: async path => installed.has(path), read: async path => installed.get(path),
+      list: async () => ({ files: [], folders: [] }) };
     const freshInstall = new combined.ShareFeature({ manifest: { id: 'simple-one' }, app: { vault: { configDir: '.obsidian', adapter } } });
-    assert.equal(await freshInstall.readDefaultTemplate(), await readFile('default.html', 'utf8'), 'market installation restores the bundled default HTML without network access');
-    assert.equal(installed.get(prefix + 'reader-licenses.txt'), await readFile('reader-licenses.txt', 'utf8'), 'market installation includes reader licenses');
-    installed.set(prefix + 'default.html', defaultTemplate);
-    assert.equal(await freshInstall.readDefaultTemplate(), defaultTemplate, 'existing default is read directly from its file, without decoding the embedded template');
-    assert.equal(installed.get(prefix + 'default.html'), defaultTemplate, 'disk edits are preserved for explicit import');
+    const mermaid = "globalThis.simpleOneReaderMermaid = {};";
+    const asset = `reader/mermaid-${gitBlobHash(mermaid)}.js`;
+    const remoteTemplate = defaultTemplate.replace('</body>', `<script type="application/json" data-simple-reader-mermaid data-src="${asset}"></script></body>`);
+    const upstream = new Map([['default.html', remoteTemplate], ['reader-licenses.txt', 'licenses'], [asset, mermaid]]);
+    const requests = [];
+    globalThis.shareReaderRequest = ({ url }) => {
+      const path = url.replace('https://raw.githubusercontent.com/ZO00OEY/simple-one/reader-assets/', '');
+      requests.push(path);
+      return { status: upstream.has(path) ? 200 : 404, text: upstream.get(path) || '' };
+    };
+    const first = await freshInstall.prepareWebsite();
+    assert.deepEqual(requests, ['default.html', 'reader-licenses.txt', asset]);
+    assert.equal(first.files.get('index.html'), remoteTemplate);
+    assert.equal(first.files.get(asset), mermaid);
+    assert.equal(first.files.get('reader/licenses.txt'), 'licenses');
+    assert(!installed.has(prefix + 'default.html'), 'a later manual push can fetch a newer default');
+    const localTemplate = remoteTemplate.replace('<title>分享笔记</title>', '<title>本地修改</title>');
+    installed.set(prefix + 'default.html', localTemplate);
+    installed.set(prefix + 'reader-licenses.txt', 'licenses');
+    requests.length = 0;
+    const localWebsite = await freshInstall.prepareWebsite();
+    assert.deepEqual(requests, [asset], 'local HTML wins while the matching Mermaid is downloaded');
+    assert.equal(localWebsite.files.get('index.html'), localTemplate);
+    upstream.set(asset, 'wrong version');
+    await assert.rejects(freshInstall.prepareWebsite(), /版本不一致/);
+    upstream.delete(asset);
+    await assert.rejects(freshInstall.prepareWebsite(), /检查网络/);
+    installed.set(prefix + asset, mermaid);
+    assert.equal((await freshInstall.prepareWebsite()).files.get(asset), mermaid, 'a checkout can use its matching local build');
     installed.set(prefix + 'default.html', '<html><body>broken template</body></html>');
-    await assert.rejects(freshInstall.readDefaultTemplate(), /content/, 'invalid default files are reported instead of silently regenerating a different template');
+    await assert.rejects(freshInstall.prepareWebsite(), /content/, 'invalid local HTML is reported');
     assert.equal(installed.get(prefix + 'default.html'), '<html><body>broken template</body></html>', 'invalid existing templates are reported without overwriting user content');
-    installed.set(prefix + 'default.html', defaultTemplate);
-    installed.set(prefix + 'default-template-version.json', 'old-template-revision');
-    const upgraded = new combined.ShareFeature({ manifest: { id: 'simple-one' }, app: { vault: { configDir: '.obsidian', adapter } } });
-    assert.equal(await upgraded.readDefaultTemplate(), await readFile('default.html', 'utf8'), 'three-file update refreshes the bundled default once');
-    assert.equal(installed.get(prefix + 'custom-default-backup.html'), defaultTemplate, 'modified defaults are backed up before upgrading');
-    assert.equal(installed.get(prefix + 'default-template-version.json'), templates.readerRevision);
-    const restarted = new combined.ShareFeature({ manifest: { id: 'simple-one' }, app: { vault: { configDir: '.obsidian', adapter } } });
-    installed.set(prefix + 'default.html', defaultTemplate);
-    assert.equal(await restarted.readDefaultTemplate(), defaultTemplate, 'same-version restart reads the fixed file');
-    console.log('Community installation: three standard files restore HTML and licenses offline; existing templates are preserved.');
+    delete globalThis.shareReaderRequest;
+    console.log('Reader installation: GitHub fallback, local HTML precedence, Mermaid verification and retry passed.');
   }
   assert.throws(() => templates.validateShareTemplate(defaultTemplate.replace('id="content"', 'id="missing-content"')), /content/);
   assert.throws(() => templates.validateShareTemplate(defaultTemplate.replace('<script data-simple-reader>window.reader=true;</script>', '')), /reader\/app.js/);
@@ -1127,6 +1156,7 @@ try {
     assert([...detailCache.keys()].some(path => path.includes('share-local.json.details')), 'the last GitHub check is cached locally');
     assert(rootEl.textContent.includes('GitHub 仓库、已发布网站和原笔记保留'));
     assert([...rootEl.querySelectorAll('button')].some(button => button.textContent === '删除记录'));
+    assert([...rootEl.querySelectorAll('.simple-share-library-detail__controls button')].some(button => button.textContent === '重新推送 HTML 模板'));
     assert(rootEl.querySelector('.simple-share-library-detail__controls')?.textContent.includes('上次检查：'), 'the deletion note and actions occupy a separate lower card');
     assert(!rootEl.querySelector('.simple-share-library-detail').textContent.includes('删除记录只移除'), 'the provider card contains only share-site details');
     assert(!detailCalls.some(call => call.method === 'PATCH'), 'opening details never changes repository visibility');
@@ -1625,6 +1655,7 @@ try {
   adapter.remove = path => unlink(join(root, path));
   adapter.list = async path => { const entries = await readdir(join(root, path), { withFileTypes: true }); return { files: entries.filter(item => item.isFile()).map(item => path + "/" + item.name), folders: entries.filter(item => item.isDirectory()).map(item => path + "/" + item.name) }; };
   const cloud = shareRemoteFixture({ 'README.md': 'unmanaged keep' });
+  let alternateCloud;
   const featureDom = new JSDOM('<body></body>');
   for (const name of ['createDiv', 'createEl', 'createSpan', 'setAttr', 'addClass', 'toggleClass', 'empty']) {
     if (dom.window.HTMLElement.prototype[name]) featureDom.window.HTMLElement.prototype[name] = dom.window.HTMLElement.prototype[name];
@@ -1644,13 +1675,14 @@ try {
       if (args[0] === 'api' && args[1] === 'user') return 'fixture';
       assert.equal(args[0], 'api');
       const methodIndex = args.indexOf('--method');
-      return JSON.stringify(await cloud.request(args[1], methodIndex >= 0 ? args[methodIndex + 1] : 'GET', stdin ? JSON.parse(stdin) : undefined));
+      const target = args[1].startsWith('repos/test/alternate') ? alternateCloud : cloud;
+      return JSON.stringify(await target.request(args[1], methodIndex >= 0 ? args[methodIndex + 1] : 'GET', stdin ? JSON.parse(stdin) : undefined));
     } }
   };
   const manifestPath = '.obsidian/plugins/simple-one/share-manifest.json';
   await adapter.mkdir('.obsidian/plugins/simple-one');
   await adapter.write('.obsidian/plugins/simple-one/default.html', defaultTemplate);
-  await adapter.write('.obsidian/plugins/simple-one/default-template-version.json', templates.readerRevision);
+  await adapter.write('.obsidian/plugins/simple-one/reader-licenses.txt', 'test licenses');
   const registry = model.emptyManifest(); registry.site = { owner: 'test', repo: 'public', branch: 'main' };
   registry.notes[id] = { enabled: true, sourcePath: sourceFiles[0].path, category: '写作', revision: 1 };
   registry.notes[other] = { enabled: true, sourcePath: sourceFiles[1].path, category: '', revision: 1 };
@@ -1658,13 +1690,53 @@ try {
   // Previous subrepository jobs do not constrain new manifest-driven publishing.
   await adapter.write('.obsidian/plugins/simple-one/share-local.json', JSON.stringify({ version: 1, site: 'old/repo', backend: 'api', job: { base: 'obsolete', expected: {} } }));
   const feature = new combined.ShareFeature(repoHost);
-  await feature.publish(false, id);
+  await feature.publish(true, id);
   assert.equal(JSON.parse(cloud.files.get('catalog.json')).notes.length, 2, 'a single share action reconstructs all enabled manifest entries');
   assert(!cloud.files.get('notes/' + id + '.md').toString().includes('secret'));
   assert.equal(cloud.files.get('README.md').toString(), 'unmanaged keep');
   assert(!await adapter.exists('.gitshare'), 'no clone or generated public cache is created');
   assert.equal(cloud.calls.filter(call => call.path.includes('/git/blobs/') && call.method === 'GET').length, 0, 'fresh repo has no cloud content downloads');
   const commitCount = () => cloud.calls.filter(call => call.path.endsWith('/git/commits') && call.method === 'POST').length;
+  {
+    alternateCloud = shareRemoteFixture();
+    const freshConfig = '.fresh-plugin-install';
+    const path = freshConfig + '/plugins/simple-one/share-manifest.json';
+    await adapter.mkdir(freshConfig + '/plugins/simple-one');
+    const freshRegistry = model.emptyManifest();
+    freshRegistry.site = { owner: 'test', repo: 'alternate', branch: 'main' };
+    await adapter.write(path, model.serializeManifest(freshRegistry));
+    const freshHost = { ...repoHost, app: { ...repoHost.app, vault: { ...repoHost.app.vault, configDir: freshConfig } } };
+    const guide = new combined.ShareFeature(freshHost);
+    const mermaid = 'globalThis.simpleOneReaderMermaid = {};';
+    const asset = `reader/mermaid-${gitBlobHash(mermaid)}.js`;
+    const template = defaultTemplate.replace('</body>', `<script type="application/json" data-simple-reader-mermaid data-src="${asset}"></script></body>`);
+    const assets = new Map([['default.html', template], ['reader-licenses.txt', 'licenses'], [asset, mermaid]]);
+    let downloads = 0;
+    globalThis.shareReaderRequest = ({ url }) => {
+      downloads++;
+      const name = url.split('/reader-assets/')[1];
+      return { status: assets.has(name) ? 200 : 404, text: assets.get(name) || '' };
+    };
+    try {
+      await guide.publish(true);
+      assert.equal(alternateCloud.files.get('index.html').toString(), template, 'the guide publishes the GitHub default');
+      assert.equal(alternateCloud.files.get(asset).toString(), mermaid, 'Mermaid is copied to the sharing repository');
+      assert.equal(model.parseManifest(await adapter.read(path)).site.initialized, true);
+      assert.equal(downloads, 3);
+      const initialHead = alternateCloud.head;
+      const update = template.replace('<title>分享笔记</title>', '<title>模板更新</title>');
+      assets.set('default.html', update);
+      await guide.publish();
+      assert.equal(downloads, 3, 'normal publication performs no reader downloads');
+      assert.equal(alternateCloud.head, initialHead);
+      await guide.republishWebsite('legacy');
+      assert.equal(alternateCloud.files.get('index.html').toString(), update, 'explicit template push picks up remote updates');
+      assert.equal(alternateCloud.files.get(asset).toString(), mermaid);
+    } finally {
+      guide.stopDeploymentCheck();
+      delete globalThis.shareReaderRequest;
+    }
+  }
   const firstCount = commitCount();
   await feature.publish(); assert.equal(commitCount(), firstCount, 'unchanged publish creates no commit');
   const scanBaselineSource = contents.get(sourceFiles[0].path);
@@ -1725,19 +1797,43 @@ try {
   assert.equal(cloud.head,fixedTemplateHead,'local appearance changes do not produce an upload or commit');
   const customTemplate = defaultTemplate.replace('<title>分享笔记</title>', '<title>自定义分享</title>');
   await feature.saveTemplate(customTemplate, '已导入', '我的主题.html');
-  await feature.publish(); assert.equal(cloud.files.get('index.html').toString(),customTemplate,'selected custom template is published byte-for-byte');
+  const customPath = '.obsidian/plugins/simple-one/custom-我的主题.html';
+  await adapter.remove(customPath);
+  await feature.publish(); assert.equal(cloud.head, fixedTemplateHead, 'publishing notes keeps the website template');
+  await adapter.write(customPath, customTemplate);
+  const publishedNotePath = 'notes/' + id + '.md';
+  const priorNote = cloud.files.get(publishedNotePath).toString();
+  const localNote = contents.get(sourceFiles[0].path);
+  contents.set(sourceFiles[0].path, localNote + '\n未发布的正文改动');
+  await feature.republishWebsite('legacy');
+  assert.equal(cloud.files.get('index.html').toString(), customTemplate, 'template action publishes the selected HTML byte-for-byte');
+  assert.equal(cloud.files.get(publishedNotePath).toString(), priorNote, 'template action does not publish pending note edits');
+  const beforeOtherPush = cloud.head;
+  alternateCloud = shareRemoteFixture(Object.fromEntries(cloud.files));
+  const twoLibraries = model.parseManifest(await adapter.read(manifestPath));
+  const firstLibrary = { ...twoLibraries };
+  delete firstLibrary.libraries;
+  const alternate = { ...firstLibrary, site: { ...firstLibrary.site, repo: 'alternate' } };
+  twoLibraries.libraries = { active: 'legacy', default: 'legacy', selected: ['legacy'], entries: { legacy: firstLibrary, alternate } };
+  await adapter.write(manifestPath, model.serializeManifest(twoLibraries));
+  await feature.republishWebsite('alternate');
+  assert.equal(alternateCloud.files.get('index.html').toString(), defaultTemplate, 'an inactive library uses its own template choice');
+  assert.equal(cloud.head, beforeOtherPush, 'template action leaves the active repository untouched');
+  assert.equal(feature.libraryId, 'legacy', 'template action does not switch the active library');
+  contents.set(sourceFiles[0].path, localNote);
   assert.equal(await adapter.read('.obsidian/plugins/simple-one/default.html'), defaultTemplate);
   await assert.rejects(() => feature.saveTemplate('<html><body>损坏</body></html>', ''), /content/);
-  await feature.restoreDefaultTemplate(); await feature.publish();
+  await feature.restoreDefaultTemplate(); await feature.republishWebsite('legacy');
   assert(!cloud.files.get('index.html').toString().includes('自定义分享'));
   assert.equal(await adapter.read('.obsidian/plugins/simple-one/custom-我的主题.html'), customTemplate);
   const replaced = defaultTemplate.replace('分享笔记', '替换默认');
-  await adapter.write('.obsidian/plugins/simple-one/default.html', replaced); await feature.publish();
+  await adapter.write('.obsidian/plugins/simple-one/default.html', replaced); await feature.republishWebsite('legacy');
   assert.equal(cloud.files.get('index.html').toString(),replaced,'changed default file is compared and uploaded directly');
   const updatedTemplateHead=cloud.head;
-  await feature.publish();
+  await feature.republishWebsite('legacy');
   assert.equal(cloud.head,updatedTemplateHead,'same default file produces no upload or new commit');
   await adapter.write('.obsidian/plugins/simple-one/default.html', defaultTemplate);
+  await feature.republishWebsite('legacy');
   await feature.moveShares([id, other], '写作/人物');
   await feature.publish();
   for (const noteId of [id, other]) { assert(cloud.files.has('notes/写作/人物/' + noteId + '.md')); assert(!cloud.files.has('notes/' + noteId + '.md')); }

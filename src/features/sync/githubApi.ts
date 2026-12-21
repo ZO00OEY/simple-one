@@ -15,8 +15,8 @@ export async function githubResponse(token: string, path: string, method = "GET"
     ]);
   } finally { if (timer !== undefined) window.clearTimeout(timer); }
 }
-export async function githubJson<T>(token: string, path: string, method = "GET", body?: unknown): Promise<T> {
-  const response = await githubResponse(token, path, method, body);
+export async function githubJson<T>(token: string, path: string, method = "GET", body?: unknown, timeoutMs?: number): Promise<T> {
+  const response = await githubResponse(token, path, method, body, false, timeoutMs);
   if (response.status < 200 || response.status >= 300) {
     const message = response.status === 401 ? "Token 无效或已过期" : response.status === 403 || response.status === 429 ? "请检查 Token 权限或请求限额" : "请求未完成，请重新检查远端状态";
     throw new Error(`GitHub HTTP ${response.status}：${message}。`);

@@ -29,6 +29,7 @@ share-template*.html
 custom-*.html
 share-template-selection.json*
 default-template-version.json*
+/reader/mermaid-*.js
 `;
 
 let gitRoot;

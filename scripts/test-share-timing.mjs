@@ -38,7 +38,6 @@ function fixture(saved = { version: 1 }) {
   feature.manifest = emptyManifest(); feature.manifest.recordSharePerformance = true; feature.manifest.enabled = true;
   feature.manifest.site = { owner: "example", repo: "share", branch: "main" };
   feature.reload = async () => step("准备发布");
-  feature.readTemplate = async () => '<script data-simple-reader></script>';
   feature.renderViews = () => {}; feature.scan = async () => {};
   feature.index = () => new Map(); feature.scheduleDeploymentCheck = () => {};
   feature.publishProgress = message => { feature.status = message; };
@@ -46,6 +45,7 @@ function fixture(saved = { version: 1 }) {
   feature.edgeone.invalidateDeployment = async () => {};
   const repository = {
     verify: async () => step("读取远端"), refresh: async () => {}, state: async () => ({ version: 1, notes: {}, files: [] }),
+    hasWebsite: () => true,
     writeFiles: async () => { step("哈希比对"); return { expected: { "index.html": "hash" } }; },
     push: async () => { step("上传提交"); return "confirmed-commit"; }, configurePages: async () => {},
     deployment: async () => { step("部署检查"); return controls.outcome === "success" ? "网站已更新" : "已推送，网站部署中"; }

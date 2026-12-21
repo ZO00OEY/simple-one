@@ -1,21 +1,32 @@
 import type SimplePlugin from "../../main";
 import { base64Bytes } from "../../shared/desktopNode";
 import { blobSha } from "../sync/linkDiff";
+import { pushShareWithGit } from "./gitPublish";
 import { managedPath, parsePublishState, type ShareManifest, type PublishState } from "./model";
-import { readerAssets } from "./template";
+import { embeddedMermaid, externalMermaidPath, readerAssets } from "./template";
 
 export interface PublishJob { base: string; commit?: string; expected: Record<string, string | null> }
 interface TreeEntry { path: string; mode: string; type: string; sha: string }
 interface Head { sha: string; tree: string }
 
-/** Publish generated files directly, without a clone or persistent sync baseline. */
+export function blobUploadTimeout(args: string[], input?: string): number | undefined {
+  if (!input || !args[0]?.endsWith("/git/blobs") || args[args.indexOf("--method") + 1] !== "POST") return;
+  // Blob bodies are ASCII JSON containing base64. Budget for slow uploads using the encoded size.
+  const uploadMs = Math.ceil(input.length * 1000 / (8 * 1024));
+  return Math.min(30 * 60_000, Math.max(120_000, 60_000 + uploadMs));
+}
+
+/** Publish generated files without a persistent checkout or sync baseline. */
 export class ShareRepository {
+  protected readonly canPushWithGit: boolean = false;
   private head?: Head;
   private entries = new Map<string, TreeEntry>();
   private generated = new Map<string, Uint8Array>();
   private published: PublishState = { version: 1, notes: {}, files: [] };
   constructor(protected host: SimplePlugin, protected site: ShareManifest["site"]) {}
-  api(args: string[], input?: string): Promise<string> { return this.host.sync.exec("gh", ["api", ...args], false, true, 120000, undefined, input); }
+  api(args: string[], input?: string): Promise<string> {
+    return this.host.sync.exec("gh", ["api", ...args], false, true, blobUploadTimeout(args, input) ?? 120_000, undefined, input);
+  }
   private get prefix(): string { return "repos/" + this.site.owner + "/" + this.site.repo; }
   private async request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
     return JSON.parse(await this.api([path, "--method", method, ...(body === undefined ? [] : ["--input", "-"])], body === undefined ? undefined : JSON.stringify(body))) as T;
@@ -66,6 +77,7 @@ export class ShareRepository {
     return bytes;
   }
   async state(): Promise<PublishState> { return this.published; }
+  hasWebsite(): boolean { return this.published.files.includes("index.html") && this.entries.has("index.html"); }
   async writeFiles(files: Map<string, string | ArrayBuffer>, previous: PublishState): Promise<PublishJob> {
     const next = files.get("publish-state.json");
     if (typeof next !== "string") throw new Error("缺少目标发布清单。");
@@ -100,6 +112,10 @@ export class ShareRepository {
     if (job.commit && current.sha === job.commit) return job.commit;
     if (current.sha !== job.base) throw new Error("云端在生成期间发生变化，请重新发布；不会强制覆盖。");
     if (!Object.keys(job.expected).length) return current.sha;
+    if (!job.commit && this.canPushWithGit && [...this.generated.values()].some(bytes => bytes.byteLength >= 4 * 1024 * 1024)) {
+      const commit = await pushShareWithGit(this.host, this.site, job, this.generated, persist, progress, () => this.readRef());
+      if (commit) return commit;
+    }
     if (!job.commit) {
       const entries: { path: string; mode: string; type: string; sha: string | null }[] = [];
       const changes = Object.entries(job.expected);
@@ -147,19 +163,52 @@ export class ShareRepository {
     return existing.html_url || "";
   }
   async deployment(commit: string): Promise<string> {
-    const build = JSON.parse(await this.api([`repos/${this.site.owner}/${this.site.repo}/pages/builds/latest`])) as { commit?: string; status?: string; error?: { message?: string } };
+    const endpoint = `${this.prefix}/pages`;
+    let build: { commit?: string; status?: string; error?: { message?: string } };
+    try { build = JSON.parse(await this.api([`${endpoint}/builds/latest`])) as typeof build; }
+    catch (error) {
+      if (!/\bHTTP 404\b/.test(String(error))) throw error;
+      try { await this.api([endpoint]); }
+      catch (settingsError) {
+        if (/\bHTTP 404\b/.test(String(settingsError))) return "尚未启用";
+        throw settingsError;
+      }
+      return "网站部署中 · 尚无构建状态";
+    }
     if (build.status === "errored") throw new Error(build.error?.message || "Pages 部署失败");
     return build.commit === commit && build.status === "built" ? "网站已更新" : `已推送，网站部署中 · ${build.status || "尚无构建状态"}${build.commit !== commit ? "（等待本次提交）" : ""}`;
   }
 }
-export function websiteFiles(template: string, defaultTemplate: string, licenses = ""): Map<string, string | ArrayBuffer> {
+export function isWebsiteFile(path: string): boolean {
+  return path === "index.html" || path === ".nojekyll" || path.startsWith("reader/");
+}
+
+export async function websiteFiles(template: string, defaultTemplate: string, licenses = "", splitDefault = false,
+  loadMermaid: (path: string) => Promise<string> = () => { throw new Error("缺少 Mermaid 文件。"); }): Promise<Map<string, string | ArrayBuffer>> {
   const files = new Map<string, string | ArrayBuffer>();
   files.set(".nojekyll", "");
+  const mermaid = splitDefault ? embeddedMermaid.exec(template) : null;
+  if (mermaid) {
+    const script = mermaid[1].replace(/<\\\/script/gi, "</script");
+    const path = "reader/mermaid-" + await blobSha(new TextEncoder().encode(script)) + ".js";
+    template = template.replace(mermaid[0], '<script type="application/json" data-simple-reader-mermaid data-src="' + path + '"></script>');
+    files.set(path, script);
+  }
+  const mermaidPath = externalMermaidPath(template);
+  if (mermaidPath && !files.has(mermaidPath)) files.set(mermaidPath, await loadMermaid(mermaidPath));
   files.set("index.html", template);
   files.set("reader/appearance.css", "");
   // Standalone custom HTML owns its assets; legacy templates still need reader/app.*.
   if (!/<script data-simple-reader>/.test(template)) {
-    for (const [path, value] of Object.entries(readerAssets(defaultTemplate))) files.set(path, value);
+    const assets = readerAssets(defaultTemplate);
+    const defaultMermaid = externalMermaidPath(defaultTemplate);
+    // Legacy templates load reader/app.js without the newer Mermaid marker.
+    if (defaultMermaid) {
+      const existing = files.get(defaultMermaid);
+      const script = typeof existing === "string" ? existing : await loadMermaid(defaultMermaid);
+      assets["reader/app.js"] = script + "\n" + assets["reader/app.js"];
+    }
+    for (const [path, value] of Object.entries(assets)) files.set(path, value);
   }
   files.set("reader/licenses.txt", licenses);
   return files;

@@ -13,10 +13,10 @@ import { exportNote, type ShareAssetCache } from "./export";
 import { installShareDrag } from "./drag";
 import { installShareHoldEdit } from "./holdEdit";
 import { editShareName } from "./inlineName";
-import { ShareRepository, websiteFiles } from "./repository";
+import { isWebsiteFile, ShareRepository, websiteFiles } from "./repository";
 import { ApiShareRepository, FallbackShareRepository, canFallbackToApi } from "./apiRepository";
 import { githubJson } from "../sync/githubApi";
-import { DEFAULT_TEMPLATE_FILE, TEMPLATE_SELECTION_FILE, bundledReaderFiles, readerRevision, validateShareTemplate } from "./template";
+import { DEFAULT_TEMPLATE_FILE, TEMPLATE_SELECTION_FILE, downloadReaderFile, validateShareTemplate, verifyMermaidAsset } from "./template";
 import { EDGEONE_PROJECTS_URL, EdgeOneConnection, edgeOneWebsite, type EdgeOneCustomDomain } from "./edgeone";
 import { renderEdgeOneGuide, renderMainlandPreviewNotice, shareExternalLink, type EdgeOneRepositoryVisibility } from "./edgeoneUi";
 
@@ -27,6 +27,11 @@ interface ShareDisplaySettings { layout: ShareLayout; descending: boolean }
 interface ShareSelection { mode: "move" | "delete"; selected: Set<string>; onChange(): void; onDrop?(ids: string[], directory: string): void; onTrash?(ids: string[]): void; directory?: string; onDirectory?(directory: string): void }
 interface ShareFolder { children: Map<string, ShareFolder>; rows: Row[] }
 interface LocalState { version: 1; site?: string; commit?: string; pendingCommit?: string; published?: PublishState; commitConfirmedAt?: number; deploymentObservedAt?: number; lastPushedAt?: number; lastCheckedAt?: number }
+interface PreparedWebsite {
+  filename: string;
+  localTemplates: Map<string, string | null>;
+  files: Map<string, string | ArrayBuffer>;
+}
 class IdModal extends Modal {
   constructor(private feature: ShareFeature, private id: string, private files: TFile[]) { super(feature.host.app); }
   onOpen(): void {
@@ -469,7 +474,7 @@ export default class ShareFeature extends Component {
     this.refreshActions(); this.renderViews();
   }
   async switchLibrary(id: string, duringShare = false): Promise<void> {
-    if (this.busy || (this.sharing || this.batchSharing) && !duringShare || this.setupBusy || this.edgeone.busy || this.checkingDeployment) throw new Error("请等待当前任务完成后切换分享库。");
+    if (this.busy || this.templateBusy || (this.sharing || this.batchSharing) && !duringShare || this.setupBusy || this.edgeone.busy || this.checkingDeployment) throw new Error("请等待当前任务完成后切换分享库。");
     await this.change(manifest => selectLibrary(manifest, id), false);
     this.checkedNoteStates.clear();
     this.guideNewLibrarySelected = false;
@@ -479,7 +484,10 @@ export default class ShareFeature extends Component {
     this.edgeOneGuideAttemptFailed = false; this.edgeOneDeploymentFailed = false;
     const progress = this.manifest.site.guideProgress ?? (this.manifest.site.initialized ? 7 : this.manifest.site.repo ? 3 : 1);
     this.guideStep = Math.min(4, progress);
-    if (!duringShare) { await this.scan(); this.renderViews(); }
+    if (!duringShare) {
+      await this.readTemplateSelection().catch(error => { this.templateMessage = error instanceof Error ? error.message : String(error); });
+      await this.scan(); this.renderViews();
+    }
   }
   private async newLibrary(): Promise<void> {
     if (this.isPublishing || this.setupBusy || this.edgeone.busy) throw new Error("请等待当前任务完成。");
@@ -704,6 +712,11 @@ export default class ShareFeature extends Component {
           editingDomainId = null;
         })().catch(error => { actionError = error instanceof Error ? error.message : String(error); render(); }); });
       }
+      const republish = styleActionButton(detailRow(controls, "网站模板").createEl("button", {
+        text: "重新推送 HTML 模板", attr: { type: "button" },
+      }), "text");
+      republish.disabled = !site.repo || !this.manifest.enabled || operating || checking || this.isPublishing || this.setupBusy || this.templateBusy;
+      republish.addEventListener("click", () => { void this.republishWebsite(id).catch(error => this.fail(error)); });
       if (actionError) body.createEl("p", { text: actionError, cls: "simple-one-sync-setup-error", attr: { role: "alert" } });
       controls.createEl("p", { text: "删除记录只移除当前笔记库中的分享配置；GitHub 仓库、已发布网站和原笔记保留。", cls: "simple-share-library-management-desc" });
       const footer = controls.createDiv({ cls: "simple-share-library-detail__footer" });
@@ -900,7 +913,7 @@ export default class ShareFeature extends Component {
         .onClick(() => { void this.newLibrary().catch(error => this.fail(error)); })); });
     }
   }
-  private localPath(): string { return this.path("share-local.json" + (this.libraryId === "legacy" ? "" : "." + this.libraryId)); }
+  private localPath(libraryId = this.libraryId): string { return this.path("share-local.json" + (libraryId === "legacy" ? "" : "." + libraryId)); }
   private async refreshGithubDetails(site = this.manifest.site, id = this.libraryId, knownPrivate?: boolean): Promise<void> {
     const repo = `${site.owner}/${site.repo}`;
     const visibility = knownPrivate ?? (JSON.parse(await this.github(`repos/${repo}`)) as { private?: unknown }).private;
@@ -1313,8 +1326,8 @@ export default class ShareFeature extends Component {
     if (Object.keys(moved).length && !this.host.sync.isSyncing()) await this.change(manifest => { for (const [id, path] of Object.entries(moved)) if (manifest.notes[id]) manifest.notes[id].sourcePath = path; }, false);
     this.rows = rows; this.renderViews();
   }
-  private async local(): Promise<LocalState> {
-    const adapter = this.host.app.vault.adapter, path = this.localPath();
+  private async local(libraryId = this.libraryId): Promise<LocalState> {
+    const adapter = this.host.app.vault.adapter, path = this.localPath(libraryId);
     if (!await adapter.exists(path)) return { version: 1 };
     const value = JSON.parse(await adapter.read(path)) as LocalState;
     if (value.version !== 1) throw new Error("本机发布记录版本不正确。");
@@ -1326,7 +1339,9 @@ export default class ShareFeature extends Component {
       ...(typeof value.deploymentObservedAt === "number" && Number.isFinite(value.deploymentObservedAt) && value.deploymentObservedAt > 0 ? { deploymentObservedAt: value.deploymentObservedAt } : {}),
       ...(value.published ? { published: parsePublishState(JSON.stringify(value.published)) } : {}) };
   }
-  private saveLocal(value: LocalState): Promise<void> { return this.host.app.vault.adapter.write(this.localPath(), JSON.stringify(value, null, 2)); }
+  private saveLocal(value: LocalState, libraryId = this.libraryId): Promise<void> {
+    return this.host.app.vault.adapter.write(this.localPath(libraryId), JSON.stringify(value, null, 2));
+  }
   async refreshShareStatus(): Promise<void> {
     if (this.refreshingStatus || this.isPublishing || this.checkingDeployment || this.host.sync.isSyncing()) return;
     const library = this.libraryId;
@@ -1363,6 +1378,57 @@ export default class ShareFeature extends Component {
     await this.saveLocal({ ...(local.site === key ? local : {}), version: 1, site: key, published: await repository.state() });
     await this.scan();
   }
+  private async republishWebsite(libraryId: string): Promise<void> {
+    if (!this.manifest.enabled || this.isPublishing || this.templateBusy || this.setupBusy ||
+      this.checkingDeployment || this.refreshingStatus || this.edgeone.busy || this.host.sync.isSyncing()) {
+      throw new Error("请开启分享并等待当前任务完成后再重新推送模板。");
+    }
+    this.busy = true;
+    this.renderViews();
+    try {
+      await this.mutation;
+      await this.reload();
+      const libraries = ensureLibraries(this.manifest);
+      const site = libraryId === libraries.active ? this.manifest.site : libraries.entries[libraryId]?.site;
+      if (!this.manifest.enabled || !site?.repo) throw new Error("请先完成这个分享库的接入。");
+      const repository = await this.repository(site);
+      await Promise.all([repository.verify(), repository.refresh()]);
+      const previous = await repository.state();
+      if (!previous.files.includes("catalog.json")) throw new Error("请先在分享引导中初始化该网站。");
+      const website = await this.prepareWebsite(libraryId);
+      const state: PublishState = { ...previous, files: [...new Set([...previous.files, ...website.files.keys(), "publish-state.json"])].sort() };
+      website.files.set("publish-state.json", JSON.stringify(state, null, 2));
+      await this.verifyWebsiteTemplate(website, libraryId);
+      const job = await repository.writeFiles(website.files, previous);
+      const siteKey = site.owner + "/" + site.repo;
+      const local = await this.local(libraryId);
+      const retainedLocal = local.site === siteKey ? local : { version: 1 as const };
+      const commit = await repository.push(job, pending => this.saveLocal({
+        ...retainedLocal, site: siteKey, pendingCommit: pending.commit,
+      }, libraryId));
+      if (Object.keys(job.expected).length) {
+        const confirmedAt = Date.now();
+        const published: LocalState = { version: 1, site: siteKey, commit, published: state,
+          lastPushedAt: confirmedAt, commitConfirmedAt: confirmedAt };
+        await this.saveLocal(published, libraryId);
+        if (libraryId === this.libraryId) {
+          this.stopDeploymentCheck();
+          this.published = state;
+          await this.edgeone.invalidateDeployment(commit).catch(error => {
+            this.edgeone.error = String(error);
+          });
+          this.error = "";
+          this.status = "HTML 模板已推送 · 网站部署中";
+          this.bothDeploymentPending = true;
+          this.scheduleDeploymentCheck(commit);
+        }
+        new Notice("HTML 模板已推送，等待网站部署。");
+      } else new Notice("该分享库已使用当前 HTML 模板。");
+    } finally {
+      this.busy = false;
+      this.renderViews();
+    }
+  }
   async publish(_initialize = false, onlyId?: string | readonly string[], forceFreshEdgeOneDeployment = false,
     guideProgressOnSuccess = 7): Promise<void> {
     if (this.templateBusy) throw new Error("模板正在保存，请稍后推送。");
@@ -1384,16 +1450,21 @@ export default class ShareFeature extends Component {
     const heartbeat = window.setInterval(() => this.publishProgress(this.status), 1000);
     let uploadConfirmed = false;
     try {
-      const snapshot = serializeManifest(this.manifest), template = await this.readTemplate();
-      const readerTemplate = /<script data-simple-reader>/.test(template) ? template : await this.readDefaultTemplate();
+      const snapshot = serializeManifest(this.manifest);
       timing.stage("读取远端");
       const repository = await this.repository();
       await Promise.all([repository.verify(), repository.refresh()]);
       const key = this.manifest.site.owner + "/" + this.manifest.site.repo, old = await repository.state();
       timing.stage("导出正文附件");
       const state: PublishState = { version: 1, notes: {}, files: [] };
-      const adapter = this.host.app.vault.adapter, licensePath = this.path("reader-licenses.txt");
-      const files = websiteFiles(template, readerTemplate, await adapter.exists(licensePath) ? await adapter.read(licensePath) : bundledReaderFiles().licenses);
+      const adapter = this.host.app.vault.adapter;
+      const hasWebsite = repository.hasWebsite();
+      if (!hasWebsite && (old.files.includes("index.html") || this.manifest.site.initialized)) {
+        throw new Error("云端网站模板缺失，请在分享库详情中点击「重新推送 HTML 模板」。");
+      }
+      if (!hasWebsite) this.publishProgress("正在准备网站模板和 Mermaid…");
+      const website = hasWebsite ? null : await this.prepareWebsite();
+      const files = website?.files ?? new Map<string, string | ArrayBuffer>();
       const index = this.index(true);
       const assetCache: ShareAssetCache = new Map();
       // Identity writes can precede Obsidian's metadata-cache refresh.
@@ -1433,7 +1504,7 @@ export default class ShareFeature extends Component {
           }));
       }
       // An absent local entry is not an explicit withdrawal. Retain remote references, not content.
-      const retained = new Set<string>();
+      const retained = new Set(website ? [] : old.files.filter(isWebsiteFile));
       for (const [id, note] of Object.entries(old.notes)) if (!this.manifest.notes[id]) {
         state.notes[id] = note; retained.add(note.path ?? "notes/" + id + ".md");
         for (const asset of note.assets) retained.add(asset);
@@ -1444,7 +1515,7 @@ export default class ShareFeature extends Component {
       files.set("publish-state.json", JSON.stringify(state, null, 2));
       await this.reload();
       if (serializeManifest(this.manifest) !== snapshot) throw new Error("分享设置在生成期间发生变化，请重新发布。");
-      if (template !== await this.readTemplate() || readerTemplate !== template && readerTemplate !== await this.readDefaultTemplate()) throw new Error("HTML 模板在生成期间发生变化，请重新发布。");
+      if (website) await this.verifyWebsiteTemplate(website);
       if (failures.length) throw new Error("以下笔记异常；线上版本保留，请处理后重试：\n" + failures.join("\n"));
       timing.stage("哈希比对");
       this.status = "正在按文件哈希对比并推送…"; this.renderViews();
@@ -1655,59 +1726,80 @@ export default class ShareFeature extends Component {
     Object.assign(this.display, change, { layout: "public" }); this.displayStored = true;
     this.host.app.workspace.requestSaveLayout(); this.renderViews();
   }
-  private defaultTemplateChecked = false;
-  private async readDefaultTemplate(): Promise<string> {
+  private async readLocalTemplate(filename: string): Promise<string | null> {
     const adapter = this.host.app.vault.adapter;
-    const path = this.path(DEFAULT_TEMPLATE_FILE);
-    const revisionPath = this.path("default-template-version.json");
-    let previousRevision = "";
-    if (!this.defaultTemplateChecked && await adapter.exists(revisionPath)) previousRevision = (await adapter.read(revisionPath)).trim();
-    if (!await adapter.exists(path) || !this.defaultTemplateChecked && previousRevision !== readerRevision) {
-      const defaults = bundledReaderFiles();
-      validateShareTemplate(defaults.template);
-      if (await adapter.exists(path)) {
-        const previous = await adapter.read(path);
-        const hash = await sha256(previous);
-        // Preserve edits to a previous default; imported custom templates are never replaced.
-        if (hash !== readerRevision && hash !== previousRevision) {
-          let backup = "custom-default-backup.html";
-          for (let suffix = 2; await adapter.exists(this.path(backup)); suffix++) backup = `custom-default-backup-${suffix}.html`;
-          await adapter.write(this.path(backup), previous);
-        }
-      }
-      const licensePath = this.path("reader-licenses.txt");
-      await adapter.write(licensePath, defaults.licenses);
-      await adapter.write(path, defaults.template);
-      await adapter.write(revisionPath, readerRevision);
-    }
-    this.defaultTemplateChecked = true;
-    // Only installation/upgrade unpacks the embedded copy; publication reads the fixed file.
-    const source = await adapter.read(path);
-    validateShareTemplate(source);
-    return source;
+    const path = this.path(filename);
+    return await adapter.exists(path) ? adapter.read(path) : null;
   }
-  private async readTemplateSelection(): Promise<string> {
+  private templateSelectionPath(libraryId = this.libraryId): string {
+    return this.path(TEMPLATE_SELECTION_FILE + (libraryId === "legacy" ? "" : "." + libraryId));
+  }
+  private async readTemplateSelection(libraryId = this.libraryId): Promise<string> {
     const adapter = this.host.app.vault.adapter;
-    const selectionPath = this.path(TEMPLATE_SELECTION_FILE);
+    const selectionPath = this.templateSelectionPath(libraryId);
     let filename = DEFAULT_TEMPLATE_FILE;
     if (await adapter.exists(selectionPath)) {
       const selected = JSON.parse(await adapter.read(selectionPath)) as { file?: unknown };
       if (typeof selected.file !== "string" || !/^(?:default|share-template|custom-[^\\/:*?"<>|]+)\.html$/.test(selected.file) || [...selected.file].some(char => char.charCodeAt(0) < 32)) throw new Error("HTML 模板选择记录不正确。");
       filename = selected.file;
-    } else if (await adapter.exists(this.path("share-template.html"))) {
+    } else if (libraryId === "legacy" && await adapter.exists(this.path("share-template.html"))) {
       // Legacy HTML may have custom edits inside any block; preserve it as a custom template.
       filename = "share-template.html";
       await adapter.write(selectionPath, JSON.stringify({ file: filename }, null, 2));
     }
-    this.templateFile = filename;
-    await this.refreshTemplateFiles();
+    if (libraryId === this.libraryId) {
+      this.templateFile = filename;
+      await this.refreshTemplateFiles();
+    }
     return filename;
   }
   private async readTemplate(): Promise<string> {
-    const filename = await this.readTemplateSelection();
-    const source = filename === DEFAULT_TEMPLATE_FILE ? await this.readDefaultTemplate() : await this.host.app.vault.adapter.read(this.path(filename));
-    if (filename !== DEFAULT_TEMPLATE_FILE) validateShareTemplate(source);
+    return this.readTemplateFile(await this.readTemplateSelection());
+  }
+  private async readTemplateFile(filename: string): Promise<string> {
+    const source = await this.readLocalTemplate(filename)
+      ?? (filename === DEFAULT_TEMPLATE_FILE ? null : await this.readLocalTemplate(DEFAULT_TEMPLATE_FILE))
+      ?? await downloadReaderFile(DEFAULT_TEMPLATE_FILE);
+    validateShareTemplate(source);
     return source;
+  }
+  private async prepareWebsite(libraryId = this.libraryId): Promise<PreparedWebsite> {
+    const filename = await this.readTemplateSelection(libraryId);
+    const localTemplates = new Map<string, string | null>();
+    let downloaded = false;
+    const localTemplate = async (name: string): Promise<string | null> => {
+      if (!localTemplates.has(name)) localTemplates.set(name, await this.readLocalTemplate(name));
+      return localTemplates.get(name) ?? null;
+    };
+    const defaultTemplate = async (): Promise<string> => {
+      const local = await localTemplate(DEFAULT_TEMPLATE_FILE);
+      if (local !== null) return local;
+      downloaded = true;
+      return downloadReaderFile(DEFAULT_TEMPLATE_FILE);
+    };
+    const selected = await localTemplate(filename);
+    const template = selected ?? await defaultTemplate();
+    validateShareTemplate(template);
+    const readerTemplate = /<script data-simple-reader>/.test(template) ? template : await defaultTemplate();
+    if (readerTemplate !== template) validateShareTemplate(readerTemplate);
+    const adapter = this.host.app.vault.adapter, licensePath = this.path("reader-licenses.txt");
+    const licenses = !downloaded && await adapter.exists(licensePath)
+      ? await adapter.read(licensePath) : await downloadReaderFile("reader-licenses.txt");
+    const files = await websiteFiles(template, readerTemplate, licenses, filename === DEFAULT_TEMPLATE_FILE || selected === null,
+      async path => {
+        const source = await downloadReaderFile(path).catch(async error => {
+          const local = this.path(path);
+          if (!await adapter.exists(local)) throw error;
+          return adapter.read(local);
+        });
+        return verifyMermaidAsset(path, source);
+      });
+    return { filename, localTemplates, files };
+  }
+  private async verifyWebsiteTemplate(website: PreparedWebsite, libraryId = this.libraryId): Promise<void> {
+    const unchanged = website.filename === await this.readTemplateSelection(libraryId);
+    const sources = await Promise.all([...website.localTemplates].map(async ([name, previous]) => previous === await this.readLocalTemplate(name)));
+    if (!unchanged || sources.includes(false)) throw new Error("HTML 模板在生成期间发生变化，请重新发布。");
   }
   private async refreshTemplateFiles(): Promise<void> {
     const entries = await this.host.app.vault.adapter.list(this.path("").replace(/\/$/, ""));
@@ -1722,9 +1814,8 @@ export default class ShareFeature extends Component {
     if (this.isPublishing || this.templateBusy || this.host.sync.isSyncing()) throw new Error("请等待分享或主库同步任务完成后再更换模板。");
     this.templateBusy = true; this.renderViews();
     try {
-      const source = filename === DEFAULT_TEMPLATE_FILE ? await this.readDefaultTemplate() : await this.host.app.vault.adapter.read(this.path(filename));
-      validateShareTemplate(source);
-      await this.host.app.vault.adapter.write(this.path(TEMPLATE_SELECTION_FILE), JSON.stringify({ file: filename }, null, 2));
+      await this.readTemplateFile(filename);
+      await this.host.app.vault.adapter.write(this.templateSelectionPath(), JSON.stringify({ file: filename }, null, 2));
       this.templateFile = filename;
     } finally { this.templateBusy = false; this.renderViews(); }
   }
@@ -1738,7 +1829,7 @@ export default class ShareFeature extends Component {
       let filename = `custom-${stem}.html`;
       for (let suffix = 2; await adapter.exists(this.path(filename)); suffix++) filename = `custom-${stem}-${suffix}.html`;
       await adapter.write(this.path(filename), source);
-      await adapter.write(this.path(TEMPLATE_SELECTION_FILE), JSON.stringify({ file: filename }, null, 2));
+      await adapter.write(this.templateSelectionPath(), JSON.stringify({ file: filename }, null, 2));
       await this.refreshTemplateFiles();
       this.templateFile = filename; this.templateMessage = message;
     } finally { this.templateBusy = false; this.renderViews(); }
@@ -1747,10 +1838,10 @@ export default class ShareFeature extends Component {
     if (this.isPublishing || this.templateBusy || this.host.sync.isSyncing()) throw new Error("请等待分享或主库同步任务完成后再更换模板。");
     this.templateBusy = true; this.renderViews();
     try {
-      await this.readDefaultTemplate();
-      await this.host.app.vault.adapter.write(this.path(TEMPLATE_SELECTION_FILE), JSON.stringify({ file: DEFAULT_TEMPLATE_FILE }, null, 2));
+      await this.readTemplateFile(DEFAULT_TEMPLATE_FILE);
+      await this.host.app.vault.adapter.write(this.templateSelectionPath(), JSON.stringify({ file: DEFAULT_TEMPLATE_FILE }, null, 2));
       this.templateFile = DEFAULT_TEMPLATE_FILE;
-      this.templateMessage = "已恢复默认模板，点击「推送新分享」后网站生效。";
+      this.templateMessage = "已选用默认模板。在对应分享库的详情中点击「重新推送 HTML 模板」即可更新网站。";
     } finally { this.templateBusy = false; this.renderViews(); }
   }
   private openTemplateManagement(): void {
@@ -1761,7 +1852,7 @@ export default class ShareFeature extends Component {
       modal.contentEl.empty();
       const disabled = !this.manifest.enabled || this.isPublishing || this.templateBusy;
       new Setting(modal.contentEl).setName("当前分享模板").setClass("simple-share-template-selector")
-        .setDesc("默认使用自带模板，也可导入自定义模板。")
+        .setDesc("优先使用本地模板。缺少默认模板时会自动从 Simple One 的 GitHub 仓库下载。")
         .addDropdown(dropdown => dropdown.addOptions(this.templateFiles).setValue(this.templateFile)
           .setDisabled(disabled).onChange(value => { void this.selectTemplate(value).catch(error => this.fail(error)); }));
       new Setting(modal.contentEl).setName("模板操作")
@@ -1770,7 +1861,7 @@ export default class ShareFeature extends Component {
           .onClick(() => { void this.exportTemplate().catch(error => this.fail(error)); }))
         .addButton(button => button.setClass("simple-action-button").setClass("simple-action-button--bordered").setIcon("rotate-ccw").setTooltip("恢复默认模板").setDisabled(disabled)
           .onClick(() => { void this.restoreDefaultTemplate().catch(error => this.fail(error)); }));
-      modal.contentEl.createEl("p", { text: this.templateMessage || "模板变更后，推送新分享即可更新网站。", attr: { role: "status", "aria-live": "polite" } });
+      modal.contentEl.createEl("p", { text: this.templateMessage || "可以导出模板给 AI 修改，再导入并从分享库详情推送。", attr: { role: "status", "aria-live": "polite" } });
     };
     modal.onClose = () => { this.renderTemplateModal = undefined; modal.contentEl.empty(); };
     this.renderTemplateModal = render;
@@ -1782,7 +1873,7 @@ export default class ShareFeature extends Component {
       const file = input.files?.[0]; if (!file) return;
       void (async () => {
         if (file.size > 16 * 1024 * 1024) throw new Error("请选择小于 16 MB 的 HTML 模板。");
-        await this.saveTemplate(await file.text(), "模板已导入，点击「推送新分享」后网站生效。", file.name);
+        await this.saveTemplate(await file.text(), "模板已导入。在对应分享库的详情中点击「重新推送 HTML 模板」即可更新网站。", file.name);
       })().catch(error => { this.templateMessage = error instanceof Error ? error.message : String(error); this.renderViews(); new Notice(this.templateMessage); });
     }, { once: true });
     input.click();

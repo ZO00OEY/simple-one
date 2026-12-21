@@ -1,14 +1,41 @@
-import { gunzipSync, strFromU8 } from "fflate";
-import { base64Bytes } from "../../shared/desktopNode";
-import { readerPayload } from "./readerPayload";
-export { readerRevision } from "./readerPayload";
-
-export function bundledReaderFiles(): { template: string; licenses: string } {
-  return JSON.parse(strFromU8(gunzipSync(base64Bytes(readerPayload)))) as { template: string; licenses: string };
-}
+import { requestUrl } from "obsidian";
+import { blobSha } from "../sync/linkDiff";
 
 export const DEFAULT_TEMPLATE_FILE = "default.html";
 export const TEMPLATE_SELECTION_FILE = "share-template-selection.json";
+
+export const embeddedMermaid = /<script data-simple-reader-mermaid>([\s\S]*?)<\/script>/;
+const readerAssetRoot = "https://raw.githubusercontent.com/ZO00OEY/simple-one/reader-assets/";
+const mermaidPathPattern = /^reader\/mermaid-([a-f0-9]{40})\.js$/;
+
+export function externalMermaidPath(source: string): string | undefined {
+  const path = new DOMParser().parseFromString(source, "text/html")
+    .querySelector("script[data-simple-reader-mermaid][data-src]")?.getAttribute("data-src");
+  if (path != null && !mermaidPathPattern.test(path)) throw new Error("HTML 模板的 Mermaid 文件路径不正确。");
+  return path ?? undefined;
+}
+
+export async function downloadReaderFile(path: string): Promise<string> {
+  if (path !== DEFAULT_TEMPLATE_FILE && path !== "reader-licenses.txt" && !mermaidPathPattern.test(path)) {
+    throw new Error("分享阅读器文件路径不正确。");
+  }
+  const response = await requestUrl({ url: readerAssetRoot + path, throw: false }).catch(() => null);
+  if (!response || response.status !== 200 || !response.text.trim()) {
+    throw new Error(`无法从 Simple One 的 GitHub 仓库下载 ${path}，请检查网络后重试。`);
+  }
+  if (path === DEFAULT_TEMPLATE_FILE && !externalMermaidPath(response.text)) {
+    throw new Error("GitHub 上的默认模板缺少 Mermaid 文件引用。");
+  }
+  return response.text;
+}
+
+export async function verifyMermaidAsset(path: string, source: string): Promise<string> {
+  const expected = mermaidPathPattern.exec(path)?.[1];
+  if (!expected || await blobSha(new TextEncoder().encode(source)) !== expected) {
+    throw new Error("Mermaid 文件与 HTML 模板指定的版本不一致，请重新推送模板。");
+  }
+  return source;
+}
 
 export function templateAppearance(source: string, css: string): string {
   // User templates own their HTML, CSS and script; only the appearance slot is filled.
@@ -20,7 +47,9 @@ export function readerAssets(source: string): Record<string, string> {
   const script = /<script data-simple-reader>([\s\S]*?)<\/script>/.exec(source)?.[1];
   const style = /<style data-simple-reader-style>([\s\S]*?)<\/style>/.exec(source)?.[1];
   if (!script || !style) throw new Error("default.html 缺少完整的阅读器脚本或样式，请重新安装默认模板文件。");
-  return { "reader/app.js": script.replace(/<\\\/script/gi, "</script"), "reader/app.css": style.replace(/<\\\/style/gi, "</style") };
+  const mermaid = embeddedMermaid.exec(source)?.[1];
+  const app = mermaid ? mermaid + "\n" + script : script;
+  return { "reader/app.js": app.replace(/<\\\/script/gi, "</script"), "reader/app.css": style.replace(/<\\\/style/gi, "</style") };
 }
 
 export function validateShareTemplate(source: string): void {

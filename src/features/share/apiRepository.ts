@@ -1,7 +1,7 @@
 import type SimplePlugin from "../../main";
 import { githubJson } from "../sync/githubApi";
 import type { ShareManifest } from "./model";
-import { ShareRepository } from "./repository";
+import { blobUploadTimeout, ShareRepository } from "./repository";
 
 export function canFallbackToApi(error: unknown, method = "GET"): boolean {
   const message = String(error);
@@ -11,7 +11,8 @@ export function canFallbackToApi(error: unknown, method = "GET"): boolean {
 
 async function apiRequest(token: string, args: string[], input?: string): Promise<string> {
   const methodIndex = args.indexOf("--method");
-  return JSON.stringify(await githubJson(token, "/" + args[0], methodIndex >= 0 ? args[methodIndex + 1] : "GET", input ? JSON.parse(input) : undefined));
+  return JSON.stringify(await githubJson(token, "/" + args[0], methodIndex >= 0 ? args[methodIndex + 1] : "GET",
+    input ? JSON.parse(input) : undefined, blobUploadTimeout(args, input)));
 }
 
 /** CLI and HTTP publish the same generated tree; only the authorization transport differs. */
@@ -22,6 +23,7 @@ export class ApiShareRepository extends ShareRepository {
 
 /** Use CLI first, then switch this publish job to the local token on auth or transport failures. */
 export class FallbackShareRepository extends ShareRepository {
+  protected override readonly canPushWithGit = true;
   private useApi = false;
   constructor(host: SimplePlugin, site: ShareManifest["site"], private token: string, private onFallback: () => void = () => {}) { super(host, site); }
   async api(args: string[], input?: string): Promise<string> {

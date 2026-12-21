@@ -47,17 +47,19 @@ try {
   assert(!/\bimport\s*\(/.test(files["reader/app.js"]), "standalone reader must not load JavaScript chunks");
   assert(!/url\((?!["']?data:)/.test(files["reader/app.css"]), "fonts must be embedded");
   await writeFile(output, files["reader/app.js"]);
-  const templateOutput = join(folder, "template.cjs");
-  await esbuild.build({ entryPoints: ["src/features/share/template.ts"], bundle: true, platform: "node", format: "cjs", outfile: templateOutput, logLevel: "silent" });
-  const templates = createRequire(import.meta.url)(templateOutput);
+  const templateBuild = await esbuild.build({ entryPoints: ["src/features/share/template.ts"], bundle: true, platform: "node", format: "cjs", write: false, external: ["obsidian"], logLevel: "silent" });
+  const module = { exports: {} };
+  new Function("require", "module", templateBuild.outputFiles[0].text)(() => ({}), module);
+  const templates = module.exports;
   const defaultTemplate = standaloneReader(files);
   const diskAssets = templates.readerAssets(defaultTemplate);
-  assert.equal(diskAssets["reader/app.js"], files["reader/app.js"], "legacy assets extracted from default.html retain valid JavaScript");
+  assert.equal(diskAssets["reader/app.js"], files["reader/mermaid.js"] + "\n" + files["reader/app.js"], "legacy templates retain Mermaid support");
   assert.equal(diskAssets["reader/app.css"], files["reader/app.css"], "legacy assets retain the default CSS and fonts");
   templates.validateShareTemplate(defaultTemplate);
   const standalone = new JSDOM(defaultTemplate);
   assert.equal(standalone.window.document.querySelectorAll("script[src],link[rel=stylesheet]").length, 0, "default HTML needs no reader assets");
   assert.equal(standalone.window.document.querySelectorAll("script[data-simple-reader]").length, 1, "script text must not break the HTML boundary");
+  assert.equal(standalone.window.document.querySelector("script[data-simple-reader-mermaid]").textContent.length > files["reader/app.js"].length, true);
   assert(!standalone.window.document.querySelector("style[data-simple-reader-style]").textContent.includes("data:font"), "reader does not embed fonts");
   const themed = templates.templateAppearance(defaultTemplate, ":root{--share-image-max-height:320px}");
   const custom = defaultTemplate.replace('<title>分享笔记</title>', '<title>自定义外观</title>')

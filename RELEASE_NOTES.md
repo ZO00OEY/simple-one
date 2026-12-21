@@ -1,3 +1,19 @@
+# Simple One 1.0.45
+
+## 简体中文
+
+- 分享引导优先使用本地 HTML。缺少本地模板时，从 Simple One 获取默认阅读器，并将配套的 Mermaid 发布到当前分享库。读者打开含图表的笔记时才加载 Mermaid。
+- 普通笔记推送保留已发布的网页。可在各分享库的详情中选择「重新推送 HTML 模板」，单独更新该库的网站。
+- 默认阅读器优化了教程目录、文章大纲和正文排版。阅读器移出插件安装包，三个标准发布文件合计约为上一版的一半。
+- 更新 DOMPurify，修复 HTML 清理依赖的安全告警。
+
+## English
+
+- The sharing guide uses local HTML when available and otherwise downloads the default reader from Simple One. Mermaid is copied to the sharing repository and loaded when a note contains a diagram.
+- Normal note pushes preserve the deployed reader. Use **Re-push HTML template** in the sharing repository's settings to update its website independently.
+- The default reader improves tutorial navigation, outlines, and article layout. The three standard plugin files are about half their previous combined size.
+- Update DOMPurify to address HTML sanitization security advisories.
+
 # Simple One 1.0.44
 
 ## 简体中文
