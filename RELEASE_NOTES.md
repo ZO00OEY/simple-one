@@ -1,3 +1,21 @@
+# Simple One 1.0.46
+
+## 简体中文
+
+- 默认分享阅读器将库目录和文章大纲并排放在左侧，两栏可独立折叠。正文从笔记原有内容开始，当前文章名显示在顶栏。
+- 搜索移入笔记库区。宽栏直接显示输入框，窄栏可通过放大镜展开，结果在目录下方显示。
+- 优化段落换行、分组留白和列表续行对齐，支持折叠带子项的列表。新增「加粗字体」强调色开关，默认开启。
+- 已发布的分享站可通过「重新推送 HTML 模板」应用新版阅读器。
+- 更新 Mermaid 的间接依赖 es-toolkit。
+
+## English
+
+- The default share reader places the library and article outline side by side on the left. Each can collapse independently. The toolbar shows the current note name, and the reading area starts with the note content.
+- Library search appears inline in wide sidebars or opens from a search button in narrower layouts. Results appear in the library list below.
+- Preserve line breaks, improve paragraph and list spacing, and fold nested lists. A new preference controls whether bold text uses the accent color and is enabled by default.
+- To update an existing share site, use **Re-push HTML template**.
+- Update es-toolkit, a transitive Mermaid dependency.
+
 # Simple One 1.0.45
 
 ## 简体中文

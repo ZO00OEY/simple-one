@@ -41,6 +41,7 @@ const tutorial = document.body.classList.contains("tutorial-reader");
 const drawerBreakpoint = tutorial ? 900 : 760;
 const outlineBreakpoint = tutorial ? 1120 : 761;
 const category = document.querySelector(".reader-category");
+if (tutorial && category?.parentElement === title.parentElement) title.after(category);
 const searchHost = document.createElement("div");
 searchHost.className="reader-search";
 searchHost.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>';
@@ -49,18 +50,17 @@ search.setAttribute("aria-label", search.placeholder);
 searchHost.append(search);
 const searchHeader=document.querySelector("header");
 const searchTitle=searchHeader?.querySelector(":scope>a");
-if(searchTitle){
-  searchTitle.after(searchHost);
-  if (!tutorial) {
-    const syncTitle=()=>{searchTitle.textContent=title.textContent;searchTitle.title=title.textContent;};
-    new window.MutationObserver(syncTitle).observe(title,{childList:true,characterData:true,subtree:true});
-    syncTitle();
-  }
-}else searchHeader?.append(searchHost);
 const sidebar = document.querySelector("aside");
 const outline = sidebar ? document.createElement("nav") : null;
+const libraryIndexLink = tutorial ? sidebar?.querySelector(".reader-index-link") : null;
+const libraryToolbar = libraryIndexLink ? document.createElement("div") : null;
 if (sidebar) {
   sidebar.id = "reader-sidebar";
+  if (libraryToolbar) {
+    libraryToolbar.className = "reader-file-toolbar";
+    libraryIndexLink.before(libraryToolbar);
+    libraryToolbar.append(libraryIndexLink);
+  }
   const outlineSidebar = document.createElement("aside");
   outlineSidebar.id = "reader-outline-sidebar";
   outlineSidebar.className = "outline-sidebar";
@@ -68,7 +68,9 @@ if (sidebar) {
   outline.setAttribute("aria-label", "当前笔记标题目录");
   outline.hidden = true;
   outlineSidebar.append(outline);
-  sidebar.closest(".layout")?.append(outlineSidebar);
+  const layout = sidebar.closest(".layout");
+  if (tutorial && layout) layout.insertBefore(outlineSidebar, layout.querySelector("main"));
+  else layout?.append(outlineSidebar);
   const panels = [
     { element:sidebar, side:"left", name:"文件列表", property:"--share-sidebar-width", key:"simple-reader-sidebar", width:250 },
     { element:outlineSidebar, side:"right", name:"文章目录", property:"--share-outline-width", key:"simple-reader-outline", width:tutorial ? 226 : 290 },
@@ -79,10 +81,13 @@ if (sidebar) {
     toggle.type = "button";
     toggle.className = side === "left" ? "sidebar-toggle" : "sidebar-toggle outline-sidebar-toggle";
     toggle.setAttribute("aria-controls", element.id);
-    // eslint-disable-next-line no-unsanitized/property -- Both sidebar icons are fixed SVG strings.
-    toggle.innerHTML = side === "left" ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11H3Z"/></svg>' : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>';
+    // eslint-disable-next-line no-unsanitized/property -- The panel icon paths are fixed strings.
+    toggle.innerHTML = side === "left"
+      ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h15M4 12h6M4 18h6"/><path class="panel-open-icon" d="m18 10-4 4 4 4"/><path class="panel-closed-icon" d="m14 10 4 4-4 4"/></svg>'
+      : '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="panel-open-icon" d="m11 7-5 5 5 5m6-10-5 5 5 5"/><path class="panel-closed-icon" d="M5 7h14M5 12h10M5 17h6"/></svg>';
     const setCollapsed = collapsed => {
       element.hidden = collapsed;
+      if (tutorial && side === "left") document.body.classList.toggle("reader-library-collapsed", collapsed);
       document.documentElement.style.setProperty(side === "left" ? "--reader-header-file-width" : "--reader-header-outline-width", collapsed ? "0px" : `var(${property})`);
       element.closest(".layout")?.classList.toggle(side === "left" ? "sidebar-collapsed" : "outline-collapsed", collapsed);
       toggle.setAttribute("aria-expanded", String(!collapsed));
@@ -114,7 +119,10 @@ if (sidebar) {
       const other = panels.find(item => item !== panel);
       const otherWidth = other.element.hidden || (tutorial && other.side === "right" && layoutWidth < outlineBreakpoint) ? 0 : other.width;
       const readingWidth = tutorial ? Math.min(560, layoutWidth * .5) : Math.min(320, layoutWidth * .45);
-      const max = Math.max(min, Math.min(520, layoutWidth - otherWidth - readingWidth));
+      const available = tutorial && layoutWidth <= drawerBreakpoint
+        ? Math.floor(layoutWidth * .86)
+        : layoutWidth - otherWidth - readingWidth;
+      const max = Math.max(min, Math.min(520, available));
       panel.width = Math.round(Math.max(min, Math.min(max, value)));
       document.documentElement.style.setProperty(property, `${panel.width}px`);
       handle.setAttribute("aria-valuemin", String(min));
@@ -123,7 +131,6 @@ if (sidebar) {
     };
     panel.setWidth = setWidth;
     const saveWidth = () => { try { window.localStorage.setItem(`${key}-width`, String(panel.width)); } catch {} };
-    const resizeDirection = tutorial && side === "right" ? -1 : 1;
     try { const saved = Number(window.localStorage.getItem(`${key}-width`)); if (Number.isFinite(saved) && saved > 0) panel.width = saved; } catch {}
     setWidth(panel.width);
     let drag = null;
@@ -134,14 +141,19 @@ if (sidebar) {
       handle.setPointerCapture(event.pointerId);
       document.body.classList.add("resizing-sidebar");
     });
-    handle.addEventListener("pointermove", event => { if (drag) setWidth(drag.width + (event.clientX - drag.x) * resizeDirection); });
-    const endDrag = () => { drag = null; document.body.classList.remove("resizing-sidebar"); saveWidth(); };
+    handle.addEventListener("pointermove", event => { if (drag) setWidth(drag.width + event.clientX - drag.x); });
+    const endDrag = () => {
+      if (!drag) return;
+      drag = null;
+      document.body.classList.remove("resizing-sidebar");
+      saveWidth();
+    };
     handle.addEventListener("pointerup", endDrag);
     handle.addEventListener("pointercancel", endDrag);
     handle.addEventListener("lostpointercapture", endDrag);
     handle.addEventListener("keydown", event => {
       if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault(); setWidth(panel.width + (event.key === "ArrowLeft" ? -16 : 16) * resizeDirection); saveWidth();
+      event.preventDefault(); setWidth(panel.width + (event.key === "ArrowLeft" ? -16 : 16)); saveWidth();
     });
     window.addEventListener("resize", () => setWidth(panel.width));
     element.append(handle);
@@ -160,12 +172,6 @@ if (sidebar) {
       if (previousWidth >= outlineBreakpoint && width < outlineBreakpoint) panels[1].setCollapsed(true);
       previousWidth = width;
     });
-    search.addEventListener("focus", () => {
-      if (window.innerWidth <= drawerBreakpoint) {
-        panels[1].setCollapsed(true);
-        panels[0].setCollapsed(false);
-      }
-    });
     document.querySelector(".layout")?.addEventListener("click", event => {
       const link = event.target.closest("a");
       if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -174,18 +180,95 @@ if (sidebar) {
     });
   }
 }
+function mountLibrarySearch(navigationTools, fileToggle) {
+  const searchButton = document.createElement("button");
+  searchButton.type = "button";
+  searchButton.className = "reader-file-search";
+  searchButton.setAttribute("aria-controls", search.id);
+  searchButton.append(searchHost.querySelector("svg").cloneNode(true));
+  navigationTools.append(searchButton);
+
+  let compactOpen = false;
+  const isWide = () => !sidebar.hidden && navigationTools.clientWidth >= 290;
+  const syncSearch = () => {
+    const wide = isWide();
+    const wasFocused = document.activeElement === search;
+    if (!wide && (wasFocused || search.value)) compactOpen = true;
+    const parent = wide ? navigationTools : libraryToolbar;
+    if (searchHost.parentElement !== parent) parent.insertBefore(searchHost, wide ? searchButton : null);
+    const expanded = !wide && compactOpen && !sidebar.hidden;
+    searchHost.hidden = !wide && !expanded;
+    libraryIndexLink.hidden = expanded;
+    searchButton.title = expanded ? "收起搜索" : "搜索笔记";
+    searchButton.setAttribute("aria-label", searchButton.title);
+    if (wide) searchButton.removeAttribute("aria-expanded");
+    else searchButton.setAttribute("aria-expanded", String(expanded));
+    if (!searchHost.hidden && wasFocused && document.activeElement !== search) search.focus();
+  };
+  const closeSearch = () => {
+    compactOpen = false;
+    if (search.value) {
+      search.value = "";
+      renderList();
+    }
+    searchButton.focus();
+    syncSearch();
+  };
+  searchButton.addEventListener("click", () => {
+    if (!isWide() && compactOpen && !sidebar.hidden) {
+      closeSearch();
+      return;
+    }
+    compactOpen = true;
+    if (sidebar.hidden) fileToggle?.click();
+    syncSearch();
+    search.focus();
+  });
+  search.addEventListener("keydown", event => {
+    if (event.key === "Escape" && !isWide()) {
+      event.preventDefault();
+      closeSearch();
+    }
+  });
+  fileToggle?.addEventListener("click", syncSearch);
+  window.addEventListener("resize", syncSearch);
+  if (window.ResizeObserver) new window.ResizeObserver(syncSearch).observe(navigationTools);
+  new window.MutationObserver(syncSearch).observe(sidebar, { attributeFilter: ["hidden"] });
+  syncSearch();
+}
 // Keep the controls in the embedded reader so saved HTML shells also receive them.
 const header = document.querySelector("header");
 if (header) {
   const navigationTools=document.createElement('div');navigationTools.className='reader-navigation-tools';
   const fileToggle=header.querySelector('.sidebar-toggle:not(.outline-sidebar-toggle)');
   if(fileToggle)navigationTools.append(fileToggle);
-  navigationTools.append(searchHost);
   const titlebar=document.createElement('div');titlebar.className='reader-titlebar';
   const outlineToggle=header.querySelector('.outline-sidebar-toggle');
   if(outlineToggle)titlebar.append(outlineToggle);
-  if(searchTitle)titlebar.append(searchTitle);
+  const currentTitle = tutorial ? document.createElement("span") : searchTitle;
+  if (tutorial) {
+    if (searchTitle) {
+      searchTitle.textContent = "笔记库";
+      navigationTools.append(searchTitle);
+    }
+    currentTitle.className = "reader-current-title";
+    currentTitle.setAttribute("aria-hidden", "true");
+    titlebar.prepend(currentTitle);
+    if (!libraryToolbar) titlebar.append(searchHost);
+  } else {
+    navigationTools.append(searchHost);
+    if (currentTitle) titlebar.append(currentTitle);
+  }
+  if (currentTitle) {
+    const syncTitle = () => {
+      currentTitle.textContent = title.textContent;
+      currentTitle.title = title.textContent;
+    };
+    new window.MutationObserver(syncTitle).observe(title, { childList: true, characterData: true, subtree: true });
+    syncTitle();
+  }
   header.prepend(navigationTools,titlebar);
+  if (libraryToolbar) mountLibrarySearch(navigationTools, fileToggle);
   const picker = document.createElement("details");
   picker.className = "accent-picker";
   const summary = document.createElement("summary");
@@ -204,6 +287,10 @@ if (header) {
   options.append(colorOptions);
   const colors = { pink: "#fb7299", purple: "#7c3aed", blue: "#2f80ed", green: "#478f14", dragon: "#e60f61" };
   const darkColors = { ...colors, purple: "#b69aff", blue: "#80b4ff" };
+  const navigationTextColors = {
+    light: { pink: "#bc2357", purple: "#6d28d9", blue: "#145ec7", green: "#326e0b", dragon: "#b80047" },
+    night: { pink: "#ff8aae", purple: "#c6adff", blue: "#90bfff", green: "#a0df71", dragon: "#ff74a6" },
+  };
   const names = { pink:"猛男粉", purple:"紫色", blue:"蓝色", green:"绿色", dragon:"火龙果粉" };
   let selected = "pink";
   try {
@@ -220,7 +307,7 @@ if (header) {
   const themeToggle=document.createElement('button');themeToggle.type='button';themeToggle.className='reader-mode-toggle';
   // eslint-disable-next-line no-unsanitized/property -- The mode selects one of two fixed SVG paths.
   const updateModeButton=()=>{const night=themeMode==='night';themeToggle.title=night?'当前：夜间；点击切换到日间':'当前：日间；点击切换到夜间';themeToggle.setAttribute('aria-label',themeToggle.title);themeToggle.setAttribute('aria-pressed',String(night));themeToggle.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+(!night?'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/>':'<path d="M20.5 13.5A8.5 8.5 0 0 1 10.5 3.5a8.5 8.5 0 1 0 10 10Z"/>')+'</svg>';};
-  header.append(themeToggle);
+  (tutorial ? titlebar : header).append(themeToggle);
   const accentLabel=document.createElement('div');accentLabel.className='accent-label';accentLabel.textContent='强调色';colorOptions.before(accentLabel);
   const applyTheme=()=>{const t=readerThemes[themeMode],root=document.documentElement;root.dataset.readerTheme=themeMode;root.style.colorScheme=themeMode==='night'?'dark':'light';
     for (const [property, value] of Object.entries({
@@ -241,6 +328,7 @@ if (header) {
   const applyColor = () => {
     const palette = themeMode === "night" ? darkColors : colors;
     document.documentElement.style.setProperty("--share-accent", palette[selected]);
+    document.documentElement.style.setProperty("--navigation-accent-text", navigationTextColors[themeMode][selected]);
     document.documentElement.style.setProperty("--share-bold", "var(--share-bold-default, "+palette[selected]+")");
     document.documentElement.style.setProperty("--share-italic", "var(--share-italic-default, "+palette[selected]+")");
     swatch.style.setProperty("--swatch", palette[selected]);
@@ -266,10 +354,31 @@ if (header) {
     });
     colorOptions.append(button);
   }
+  if (tutorial) {
+    const key = "simple-reader-bold-accent";
+    const label = document.createElement("label");
+    label.className = "reader-font-control reader-bold-control";
+    const preview = document.createElement("strong");
+    preview.textContent = "加粗字体";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.setAttribute("role", "switch");
+    input.setAttribute("aria-label", "加粗字体启用强调色");
+    input.checked = true;
+    try { input.checked = window.localStorage.getItem(key) !== "false"; } catch { /* Optional preference. */ }
+    const update = () => document.documentElement.toggleAttribute("data-reader-bold-accent", input.checked);
+    input.addEventListener("change", () => {
+      update();
+      try { window.localStorage.setItem(key, String(input.checked)); } catch { /* Optional preference. */ }
+    });
+    update();
+    label.append(preview, input);
+    options.append(label);
+  }
   for (const [name, property, initial, min, max, step, unit] of [
     ["字号", "--reader-size", 15, 12, 36, 1, "px"],
     ["行高", "--reader-line-height", 1.7, 1.2, 2.4, 0.1, ""],
-    ["字间距", "--reader-spacing", 0.05, -0.05, 0.2, 0.01, "em"],
+    ["字间距", "--reader-spacing", 0, -0.05, 0.2, 0.01, "em"],
     ["英文字间距", "--reader-latin-spacing", 0, -0.05, 0.2, 0.01, "em"],
     ["段间距", "--reader-paragraph", 0.8, 0, 2, 0.1, "em"],
   ]) {
@@ -290,10 +399,25 @@ if (header) {
   applyColor();
   picker.append(summary, options);
   header.querySelector(":scope > span")?.remove();
-  header.append(picker);
+  (tutorial ? titlebar : header).append(picker);
 }
-const md = new MarkdownIt({ html: true, linkify: true, breaks: false }).use(footnote).use(mark);
+const md = new MarkdownIt({ html: true, linkify: true, breaks: tutorial }).use(footnote).use(mark);
 const escape = md.utils.escapeHtml;
+if (tutorial) {
+  md.renderer.rules.text = (tokens, index) => escape(tokens[index].content)
+    .replace(/ {2,}/g, spaces => `<span class="reader-inline-spaces">${spaces}</span>`);
+  md.core.ruler.after("inline", "reader-section-label", state => {
+    for (const [index, token] of state.tokens.entries()) {
+      if (token.type !== "paragraph_open" || token.level !== 0) continue;
+      const inline = state.tokens[index + 1];
+      const parts = inline?.children?.filter(part => part.type !== "text" || part.content.trim()) ?? [];
+      if (parts[0]?.type === "strong_open" && parts.at(-1)?.type === "strong_close" &&
+          parts.slice(1, -1).every(part => part.level > 0)) {
+        token.attrJoin("class", "reader-section-label");
+      }
+    }
+  });
+}
 const normalFence = md.renderer.rules.fence;
 md.renderer.rules.fence = (tokens, index, options, env, self) => {
   const token = tokens[index];
@@ -355,18 +479,11 @@ md.core.ruler.push("heading-ids", (state) => {
     tail.content = tail.content.slice(0, match.index);
   });
 });
+const contentExpanders = new WeakMap();
 function revealTarget(target) {
   if (!target) return;
-  for (let parent = target.parentElement; parent; parent = parent.parentElement) {
-    if (parent.classList.contains("heading-body") && parent.hidden) {
-      parent.hidden = false;
-      const button = parent.previousElementSibling?.querySelector(".heading-toggle");
-      if (button) {
-        button.setAttribute("aria-expanded", "true");
-        button.setAttribute("aria-label", `\u6298\u53E0 ${button.dataset.heading}`);
-        button.firstElementChild.textContent = "\u25BE";
-      }
-    }
+  for (let parent = target; parent; parent = parent.parentElement) {
+    if (parent.hidden) contentExpanders.get(parent)?.(true);
     if (parent.tagName === "DETAILS") parent.open = true;
   }
   target.scrollIntoView();
@@ -389,7 +506,7 @@ function renderOutline(noteId) {
   const caption = document.createElement('strong'); caption.textContent='文章目录';
   const fold = document.createElement('button'); fold.type='button'; fold.className='outline-fold-all';
   // eslint-disable-next-line no-unsanitized/property -- Fold state selects a fixed SVG path.
-  const updateFoldIcon=collapsed=>{fold.title=collapsed?'全部展开':'全部收起';fold.setAttribute('aria-label',fold.title);fold.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+(collapsed?'M8 7l4-4 4 4M8 17l4 4 4-4':'M8 3l4 4 4-4M8 21l4-4 4 4')+'"/></svg>';};
+  const updateFoldIcon=collapsed=>{fold.title=collapsed?'全部展开':'全部收起';fold.setAttribute('aria-label',fold.title);fold.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+(collapsed?'M6 9l6-5 6 5M6 15l6 5 6-5':'M6 5l6 5 6-5M6 19l6-5 6 5')+'"/></svg>';};
   updateFoldIcon(false);
   toolbar.append(caption,fold);
   const filter = search;
@@ -405,7 +522,7 @@ function renderOutline(noteId) {
     heading.id=id; used.add(id);
     const node=document.createElement('div'); node.className='outline-node';
     const row=document.createElement('div'); row.className='outline-row';
-    const arrow=document.createElement('button'); arrow.type='button'; arrow.className='outline-arrow'; arrow.innerHTML='<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11m-5-5 5 5-5 5"/></svg>';
+    const arrow=document.createElement('button'); arrow.type='button'; arrow.className='outline-arrow'; arrow.innerHTML='<svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg>';
     const link=document.createElement('a'); link.href='#/notes/'+noteId+'/'+encodeURIComponent(id);
     link.style.setProperty('--outline-depth', String(stack.length));
     const text=heading.textContent || '无标题';
@@ -437,8 +554,10 @@ function renderOutline(noteId) {
     syncFold();
     list.querySelectorAll('a').forEach(a=>{if(a.hash==='#/notes/'+noteId)a.setAttribute('aria-current','page');});
   };
-  filter.addEventListener('input',filterOutline);
-  filterOutline();
+  if (!tutorial) {
+    filter.addEventListener('input', filterOutline);
+    filterOutline();
+  }
   function setActive(entry){ entries.forEach(e=>{e.link.classList.toggle('is-active',e===entry);if(e===entry)e.link.setAttribute('aria-current','location');else e.link.removeAttribute('aria-current');}); }
   let raf=0;
   const update=()=>{raf=0;let active=entries[0];for(const e of entries){if(e.heading.getClientRects().length&&e.heading.getBoundingClientRect().top<150)active=e;}setActive(active);};
@@ -447,10 +566,29 @@ function renderOutline(noteId) {
   disposeOutline=()=>{fold.remove();window.removeEventListener('scroll',scroll);filter.removeEventListener('input',filterOutline);window.cancelAnimationFrame?.(raf);};
   update();
 }
+function createContentToggle(targets, label, className) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  const arrow = document.createElement("span");
+  arrow.setAttribute("aria-hidden", "true");
+  button.append(arrow);
+  const setExpanded = expanded => {
+    for (const target of targets) target.hidden = !expanded;
+    button.setAttribute("aria-expanded", String(expanded));
+    button.setAttribute("aria-label", `${expanded ? "收起" : "展开"} ${label}`);
+  };
+  setExpanded(true);
+  for (const target of targets) contentExpanders.set(target, setExpanded);
+  button.addEventListener("click", () => setExpanded(targets[0].hidden));
+  return button;
+}
+
 function foldHeadings(root) {
   const parents = new Set(Array.from(root.querySelectorAll("h1,h2,h3,h4,h5,h6"), (heading) => heading.parentElement));
   for (const parent of parents) {
     const stack = [];
+    const sections = [];
     for (const node of Array.from(parent.childNodes)) {
       const tag = node.nodeType === Node.ELEMENT_NODE ? node.tagName : "";
       const level = /^H[1-6]$/.test(tag) ? Number(tag[1]) : 0;
@@ -466,26 +604,32 @@ function foldHeadings(root) {
       else parent.insertBefore(section, heading);
       const body = document.createElement("div");
       body.className = "heading-body";
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = "heading-toggle";
-      button.dataset.heading = heading.textContent || "\u6807\u9898";
-      const arrow = document.createElement("span");
-      arrow.textContent = "\u25BE";
-      arrow.setAttribute("aria-hidden", "true");
-      button.append(arrow);
-      button.setAttribute("aria-expanded", "true");
-      button.setAttribute("aria-label", `\u6298\u53E0 ${button.dataset.heading}`);
-      button.addEventListener("click", () => {
-        body.hidden = !body.hidden;
-        button.setAttribute("aria-expanded", String(!body.hidden));
-        button.setAttribute("aria-label", `${body.hidden ? "\u5C55\u5F00" : "\u6298\u53E0"} ${button.dataset.heading}`);
-        arrow.textContent = body.hidden ? "\u25B8" : "\u25BE";
-      });
-      heading.prepend(button);
       section.append(heading, body);
       stack.push({ level, body });
+      sections.push({ heading, body });
     }
+    for (const { heading, body } of sections) {
+      if (body.children.length || body.textContent.trim()) {
+        heading.prepend(createContentToggle([body], heading.textContent || "章节", "heading-toggle"));
+      }
+    }
+  }
+}
+
+function foldNestedLists(root) {
+  for (const item of root.querySelectorAll("li")) {
+    for (const paragraph of item.querySelectorAll(":scope > p")) {
+      item.classList.add("reader-loose-item");
+      if (paragraph.nextElementSibling?.matches("ul, ol")) paragraph.classList.add("reader-list-intro");
+    }
+    const sublists = [...item.children].filter(child => child.matches("ul, ol"));
+    if (!sublists.length) continue;
+    item.classList.add("reader-list-branch");
+    const label = Array.from(item.childNodes)
+      .filter(node => !sublists.includes(node))
+      .map(node => node.textContent.trim())
+      .filter(Boolean).join(" ");
+    item.prepend(createContentToggle(sublists, label || "子列表", "heading-toggle list-branch-toggle"));
   }
 }
 const diagramViewers = new Set();
@@ -567,6 +711,14 @@ function addBlockCopyButtons(root) {
 }
 function decorate(root) {
   renderTags(root);
+  if (tutorial) {
+    for (const table of root.querySelectorAll("table")) {
+      const scroll = document.createElement("div");
+      scroll.className = "reader-table-scroll";
+      table.before(scroll);
+      scroll.append(table);
+    }
+  }
   root.querySelectorAll("img[width][height]").forEach((image) => {
     const width = Number(image.getAttribute("width")), height = Number(image.getAttribute("height"));
     if (width > 0 && height > 0 && width <= 4096 && height <= 4096) image.style.aspectRatio = `${width} / ${height}`;
@@ -684,7 +836,16 @@ function renderList() {
     for (const note of folder.notes) {
       const link = document.createElement("a");
       link.href = `#/notes/${note.id}`;
-      link.textContent = note.title;
+      if (tutorial) {
+        const icon = document.createElement("span");
+        icon.className = "reader-file-icon";
+        icon.setAttribute("aria-hidden", "true");
+        icon.innerHTML = '<svg viewBox="0 0 20 20"><rect x="4.5" y="2.5" width="11" height="15" rx="2"/><path d="M8 7h4m-4 3h4m-4 3h3"/></svg>';
+        const label = document.createElement("span");
+        label.className = "reader-file-label";
+        label.textContent = note.title;
+        link.append(icon, label);
+      } else link.textContent = note.title;
       if (note.id === activeId) link.setAttribute("aria-current", "page");
       parent.append(link);
     }
@@ -730,6 +891,7 @@ async function route() {
   outline?.replaceChildren();
   if (outline) outline.hidden = true;
   content.closest("main")?.classList.remove("has-columns");
+  title.classList.remove("reader-title-in-toolbar");
   if (category) category.hidden = true;
   if (!match) {
     title.textContent = "\u5206\u4EAB\u7B14\u8BB0";
@@ -740,6 +902,7 @@ async function route() {
   const note = catalog.find((item) => item.id === match[1]);
   title.textContent = note?.title || "\u7B14\u8BB0\u4E0D\u5B58\u5728\u6216\u5DF2\u5220\u9664";
   if (!note) return;
+  if (tutorial && header) title.classList.add("reader-title-in-toolbar");
   if (category) {
     category.textContent = (note.category || "").split(/[\\/]+/).filter(Boolean).join(" / ");
     category.hidden = !category.textContent;
@@ -771,6 +934,7 @@ async function route() {
     content.closest("main")?.classList.toggle("has-columns", Boolean(content.querySelector(".simple-columns")));
     renderOutline(note.id);
     foldHeadings(content);
+    if (tutorial) foldNestedLists(content);
     addBlockCopyButtons(content);
     const diagrams = Array.from(content.querySelectorAll(".mermaid"));
     if (diagrams.length) {
@@ -801,6 +965,15 @@ async function route() {
   }
 }
 search.addEventListener("input", renderList);
+if (tutorial) {
+  list.addEventListener("pointerover", event => {
+    const link = event.target.closest("a");
+    const label = link?.querySelector(".reader-file-label");
+    if (!label) return;
+    if (label.scrollWidth > label.clientWidth) link.title = label.textContent;
+    else link.removeAttribute("title");
+  });
+}
 window.addEventListener("hashchange", () => {
   void route();
 });
